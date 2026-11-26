@@ -51,7 +51,8 @@ OTHER_PROGRAMS = {
     "ormaos exceptions r1",
 }
 
-DURATION = re.escape("…")
+# A duration in the README: `…` and its unit. The real one may be in any unit.
+DURATION = re.compile("…(?:us|ms|s)?(?![A-Za-z])")
 WHEN = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
 
@@ -84,10 +85,22 @@ def matches(expected: list[str], real: list[str]) -> bool:
     if len(expected) != len(real):
         return False
     for want, got in zip(expected, real, strict=True):
-        pattern = re.escape(WHEN.sub("WHEN", want)).replace(DURATION, "[0-9.]+")
+        text = DURATION.sub("DURATION", WHEN.sub("WHEN", want))
+        pattern = re.escape(text).replace("DURATION", "[0-9.]+(?:us|ms|s)")
         if not re.fullmatch(pattern.replace("WHEN", WHEN.pattern), got):
             return False
     return True
+
+
+def test_a_duration_of_the_readme_matches_a_real_one_in_any_unit() -> None:
+    want = ["  r1:c131 check_order() -> NoneType  validate.py:47  …us  calls below: 3"]
+    for real in ("812us", "2.4ms", "1.20s"):
+        assert matches(want, [want[0].replace("…us", real)])
+    assert matches(
+        ["exit 0 in …s: 1 Python process"], ["exit 0 in 85.3ms: 1 Python process"]
+    )
+    assert not matches(want, [want[0].replace("…us", "fast")])
+    assert not matches(want, [want[0].replace("calls below: 3", "calls below: 4")])
 
 
 def same(expected: list[str], real: list[str], what: str) -> None:
