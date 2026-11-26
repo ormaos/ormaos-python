@@ -555,6 +555,31 @@ print(seen)
     assert sum(1 for call in work.last().calls if call["fn"] == "f") == 10
 
 
+@pytest.mark.parametrize("own", [[], ["added by the program"]])
+def test_an_exception_that_went_through_our_json_keeps_only_its_own_notes(
+    own: list[str],
+) -> None:
+    """On 3.14 `json.dumps` adds a note to an exception that goes through it
+    (an interrupt that lands while the recorder writes). The recorder takes
+    those notes off before the program gets the exception."""
+    from ormaos._recorder import _drop_json_notes
+
+    class Stop(Exception):
+        pass
+
+    def stop(obj: object) -> object:
+        error = Stop()
+        for note in own:
+            error.add_note(note)
+        raise error
+
+    with pytest.raises(Stop) as caught:
+        json.dumps({"calls": [1, {"dur": object()}]}, default=stop)
+    _drop_json_notes(caught.value)
+    assert getattr(caught.value, "__notes__", []) == own
+    assert ("__notes__" in caught.value.__dict__) == bool(own)
+
+
 def test_an_interrupt_inside_the_recorder_leaves_no_recorder_frame_in_the_traceback(
     work: Workdir,
 ) -> None:

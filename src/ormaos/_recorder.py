@@ -322,6 +322,34 @@ def _unhook(tb: Any) -> None:
     tb.tb_next = entry
 
 
+def _drop_json_notes(exc: BaseException) -> None:
+    """The same exception, when it went through one of our `json.dumps`: on
+    3.14 the encoder adds a note to it for every container it was inside
+    ("when serializing dict item 'dur'"). Those notes are the last ones of
+    the exception, and they are taken off, so that the program gets its
+    exception as it raised it."""
+    try:
+        own = object.__getattribute__(exc, "__dict__")
+        notes = own.get("__notes__")
+        if type(notes) is not list:
+            return
+        kept = len(notes)
+        while (
+            kept
+            and type(notes[kept - 1]) is str
+            and notes[kept - 1].startswith("when serializing ")
+        ):
+            kept -= 1
+        if kept == len(notes):
+            return
+        if kept:
+            del notes[kept:]
+        else:
+            del own["__notes__"]
+    except Exception:
+        return
+
+
 def _plain_attribute(obj: object, name: str) -> object:
     """An attribute kept in the object's own dict: no property, no
     `__getattr__` of the program is run to read it."""
@@ -1343,6 +1371,7 @@ class Recorder:
                     _PACKAGE_DIR
                 ):
                     _unhook(tb)
+                    _drop_json_notes(exc)
             key = id(exc)
             flight = self._active.get(key)
             if flight is not None:
