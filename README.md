@@ -1,8 +1,10 @@
 # ormaos
 
-Ormaos records and shows what happened inside your Python execution — the runtime context for your agent and for you.
+Ormaos records and shows what actually happened inside your Python execution — the runtime context for your agent and for you.
 
 You put `ormaos run --` in front of a command. The program runs unchanged, and a recording of what it did is saved next to it: the calls of your code, every exception (also the ones that were caught and never seen), the I/O, and what could not be recorded. A small command line reads the recording, one short answer at a time.
+
+Ormaos shows what happened; you, or your coding agent, decide whether that is what should have happened. It describes and counts, and gives no verdict on your program.
 
 It records shapes, never values: types, lengths and structure, not the content of an argument, an environment variable or an exception message. Nothing leaves your machine: no AI, no network, no telemetry. The package uses only the Python standard library.
 
@@ -89,21 +91,43 @@ Names are recorded: file paths, the names of functions, classes and exception ty
 Everything in a recording has a short address: `r1` is the recording, `r1:c7` a call, `r1:e1` an exception, `r1:i3` an I/O event. `last` is the newest recording, and `last:e1` works too. An address belongs to one recording. Every answer is short and ends with `next:`, the commands for the next question.
 
 ```bash
-ormaos show [r1]            # the overview: counts, swallowed and uncaught exceptions, I/O by kind
+ormaos show [r1]            # the overview: counts, swallowed and uncaught exceptions, I/O repeated by line of code
+ormaos show r1 --full       # the same, with the header, every process and every not_collected note in full
 ormaos exceptions r1        # the exceptions of a recording or a call, swallowed first
 ormaos exceptions r1:e1     # one exception: where it was raised, the calls it left, where it was handled
 ormaos tree r1:c130         # the calls below a call, or the top of a recording
+ormaos tree r1 --function check_order   # every call of a function; --file 'app/*.py' for the calls of some files
 ormaos io r1:c130           # the I/O of a call and of the calls below it, by line of code
 ormaos path r1:e1           # the lines a call ran, in order (needs --path, see below)
 ormaos diff r1 r3           # what r3 did differently from r1
-ormaos list                 # the recordings, newest first
-ormaos status               # what works here, and what is being recorded now
+ormaos list                 # the recordings, newest first, each with its state
+ormaos status               # what works here, the limits, the space .ormaos/ uses
 ```
 
 - `tree`, `exceptions`, `path` and `io` take a recording, a call or an exception. An exception stands for the call that handled it. `show` takes a recording.
 - Every answer is bounded. `--limit N` asks for more lines and `--offset N` skips entries you have seen, on `tree`, `exceptions`, `path`, `io` and `list` (`diff` has `--limit`). `tree` also takes `--depth N`, `io` takes `--kind sqlite|file|subprocess|http`.
 - `--json` on every reading verb and on `guide` prints one JSON document on stdout, also for errors (`"kind": "error"`). Every document has `"kind"`, `"version"`, `"next"` (addresses) and `"next_commands"`. `ormaos run` has `--json-out FILE` instead, which writes the overview to a file: the JSON is never mixed with your program's output.
 - An option is written in full: `--lim` is not `--limit`.
+- `ormaos <verb> --help` ends with an example.
+- On a terminal the first line is bold, the addresses are colored and the `next:` line is dim. There is no color when the output is not a terminal (a pipe, a file, an agent), when `NO_COLOR` is set, or when `TERM` is `dumb`. JSON never has color.
+
+`ormaos show` also says which version of the code ran, `code: git commit 75c191a2f3 with uncommitted changes in 2 files`, and lists the I/O that was repeated, by the line of your code that caused it, the largest groups first:
+
+```
+io: 312x sqlite "SELECT id, state FROM task WHERE id = ?" from tasks.py:47  [r1:i9]
+```
+
+### Program text is data
+
+A recording holds strings that the recorded program chose: the names of its files, functions and exception types, SQL text, the names of programs and hosts, the words of its command line. A function can be named like an order to the reader; it is still only a name. Ormaos marks every such string, so that a person or an agent can tell what the program wrote from what Ormaos says:
+
+- **In text**, a string of the program is printed as it is when it is one plain word (a name: letters, digits and `_ . / - < > [ ] : + ~ @ = %`). Anything else, so anything with a space, is printed between double quotes on one line, with quotes, line breaks and every character that is not printable escaped: `sqlite "SELECT on_hand FROM stock WHERE sku = ?"`. Text of the program never starts a line of an answer. The lines of source that `ormaos path` shows come after a `|`.
+- **In `--json`**, every document about a recording has `program_data`. Its `fields` names the fields of that document whose content is text of the program (every string inside them, at any depth, keys included): `fn`, `file`, `type`, `args`, `sql`, `target`, `command` and so on. Its `quoting` names the fields where a sentence of Ormaos quotes such text (`reason`, `error`, `next_commands`, ...); there a string of the program is one plain word or is between double quotes, as in text.
+- A command that Ormaos suggests (`next:`) has only plain words of the program in it; any other word is left for you to put back, like the values.
+
+A test records a program whose folder, file, function, exception types, files, programs and comments are instructions to an agent, and reads every answer: the planted text is there, and only ever marked as data.
+
+**The exit codes.** A reading verb (`show`, `tree`, `exceptions`, `path`, `io`, `diff`, `list`, `status`, `guide`) exits with `0` when it answers and `1` when the question has no answer (no such recording or address, no lines recorded for that call, a recording that cannot be read); the reason is on stderr, or in the JSON document with `--json`. `2` means the command line was not understood. See "Exit codes" for `ormaos run`.
 
 **The status of an exception:** `swallowed` (it entered an `except` and was not raised again; "handled at" is the line of that `except`), `uncaught` (it ended the program), `replaced` (another one was raised from its handler), `exit` (a `SystemExit` that ended the program; one that your program catches is `swallowed` like any other), `ended at await` (see below), or `no handler seen`.
 
@@ -119,6 +143,8 @@ r1:c130 sync_orders(conn: sqlite3.Connection, orders: list[36 parse.Order]) -> i
 ... 63 of the 66 calls directly below r1:c130 are not shown (34 check_order, 29 apply_order; 6 raised): --offset 3
 next: ormaos exceptions r1:e1 | ormaos tree r1:c130 --offset 3 | ormaos tree r1:c131 | ormaos tree r1:c16 | ormaos exceptions r1:c130
 ```
+
+`--function NAME` and `--file GLOB` turn the tree into a flat list: every call of that function, or of the files that match, below the address, in the order they ran, each with its shapes, how it ended and its address. The name is the qualified name (`Order.total`), its last part (`total`) or a glob (`check_*`); the glob is matched against the path as shown and against the file name. `--limit` and `--offset` page through the list.
 
 When a list, tuple, set or dict has more than 50 items, its length is exact and the types are those of its first 50 items; the tree says `list[1000 int in the first 50]`, and `not_collected` says that a container was sampled.
 
@@ -136,17 +162,17 @@ ormaos path r2:e1                                       # the handler of r2:e1, 
 $ ormaos path r2:e1 --limit 12
 r2:c130 sync_orders job.py:49: 261 steps, showing 42-53
   42        call apply_order [r2:c165] returned
-  43    56                  applied += 1
-  44    52      for order in orders:
-  45    53          try:
-  46    54              validate.check_order(order)
+  43    56 |                 applied += 1
+  44    52 |     for order in orders:
+  45    53 |         try:
+  46    54 |             validate.check_order(order)
   47        call check_order [r2:c167] raised
   48        exception validate.SkuFormatError [r2:e1] enters a handler here (swallowed)
-  49    57          except Exception as exc:
-  50    58              log.warning("order %s skipped: %s", order.order_id, exc)
-  51    59              continue
-  52    52      for order in orders:
-  53    53          try:
+  49    57 |         except Exception as exc:
+  50    58 |             log.warning("order %s skipped: %s", order.order_id, exc)
+  51    59 |             continue
+  52    52 |     for order in orders:
+  53    53 |         try:
 ... 208 more steps: --offset 53
 next: ormaos exceptions r2:e1 | ormaos path r2:c130 --offset 53 | ormaos tree r2:c167 | ormaos tree r2:c130
 ```
@@ -158,17 +184,17 @@ The text of each line is read from your file when you ask; it is not in the reco
 ```
 $ ormaos io r1:e1
 r1:e1 sync_orders and the calls below it: 180 io events (sqlite 180)
-  30x sqlite SELECT on_hand, pack_size FROM stock WHERE sku = ?  at inventory.py:87 in apply_order  [r1:i3]
-  30x sqlite SELECT ? FROM applied_orders WHERE order_id = ?  at inventory.py:92 in apply_order  [r1:i4]
+  30x sqlite "SELECT on_hand, pack_size FROM stock WHERE sku = ?"  at inventory.py:87 in apply_order  [r1:i3]
+  30x sqlite "SELECT ? FROM applied_orders WHERE order_id = ?"  at inventory.py:92 in apply_order  [r1:i4]
   30x sqlite BEGIN  at inventory.py:101 in apply_order  [r1:i5]
-  30x sqlite UPDATE stock SET on_hand = on_hand - ? WHERE sku = ?  at inventory.py:101 in apply_order  [r1:i6]
-  30x sqlite INSERT INTO applied_orders (order_id, sku, quantity, applied_at) VALU...  at inventory.py:105 in apply_order  [r1:i7]
+  30x sqlite "UPDATE stock SET on_hand = on_hand - ? WHERE sku = ?"  at inventory.py:101 in apply_order  [r1:i6]
+  30x sqlite "INSERT INTO applied_orders (order_id, sku, quantity, applied_at) VALU..."  at inventory.py:105 in apply_order  [r1:i7]
   30x sqlite COMMIT  at inventory.py:100 in apply_order  [r1:i8]
 calls directly below: 36 check_order (6 raised, no io), 30 apply_order (180 io)
 next: ormaos io r1:i3 | ormaos io r1:i4 | ormaos tree r1:c130 | ormaos io r1:c16
 ```
 
-The I/O is grouped by what was done and by the line of your code that caused it, with a count. `ormaos io r1:i7` shows one event. `ormaos run --no-io` records without I/O.
+The I/O is grouped by what was done and by the line of your code that caused it, with a count. `ormaos io r1:i7` shows one event. `ormaos run --no-io` records without I/O. A statement is text of your program, so it is between quotes (see "Program text is data"); one plain word such as `BEGIN` is not.
 
 | Kind | Recorded | Never recorded |
 |---|---|---|
@@ -202,15 +228,17 @@ calls: 6 of 31 places differ
 exceptions: 1 of 2 groups differ
   swallowed validate.SkuFormatError, raised at validate.py:24, handled at job.py:57: 6 in r1, none in r3  [r1:e1]
 io: 6 of 8 groups differ
-  sqlite SELECT on_hand, pack_size FROM stock WHERE sku = ?  at inventory.py:87 in apply_order: 30 in r1, 36 in r3  [r1:i3 r3:i3]
-  sqlite SELECT ? FROM applied_orders WHERE order_id = ?  at inventory.py:92 in apply_order: 30 in r1, 36 in r3  [r1:i4 r3:i4]
+  sqlite "SELECT on_hand, pack_size FROM stock WHERE sku = ?"  at inventory.py:87 in apply_order: 30 in r1, 36 in r3  [r1:i3 r3:i3]
+  sqlite "SELECT ? FROM applied_orders WHERE order_id = ?"  at inventory.py:92 in apply_order: 30 in r1, 36 in r3  [r1:i4 r3:i4]
   sqlite BEGIN  at inventory.py:101 in apply_order: 30 in r1, 36 in r3  [r1:i5 r3:i5]
-  sqlite UPDATE stock SET on_hand = on_hand - ? WHERE sku = ?  at inventory.py:101 in apply_order: 30 in r1, 36 in r3  [r1:i6 r3:i6]
-  sqlite INSERT INTO applied_orders (order_id, sku, quantity, applied_at) VALU...  at inventory.py:105 in apply_order: 30 in r1, 36 in r3  [r1:i7 r3:i7]
+  sqlite "UPDATE stock SET on_hand = on_hand - ? WHERE sku = ?"  at inventory.py:101 in apply_order: 30 in r1, 36 in r3  [r1:i6 r3:i6]
+  sqlite "INSERT INTO applied_orders (order_id, sku, quantity, applied_at) VALU..."  at inventory.py:105 in apply_order: 30 in r1, 36 in r3  [r1:i7 r3:i7]
   sqlite COMMIT  at inventory.py:100 in apply_order: 30 in r1, 36 in r3  [r1:i8 r3:i8]
-not compared: values, shapes of arguments and results, durations, cpu and memory, the lines of `path`, which process or thread an event was in
+not compared: values, shapes of arguments and results, durations, cpu and memory, the lines of `path`, which process or thread an event was in, the versions of the code
 next: ormaos exceptions r1:e1 | ormaos tree r1:c167 | ormaos io r1:i3 | ormaos tree r3:c167 | ormaos io r3:i3
 ```
+
+`diff` also says whether the two recordings ran the same version of the code, when git knows it: `code: the two code versions differ: the same git commit 75c191a2f3, and the uncommitted changes are not the same (none in r1, 1 file changed in r3)`, or `the same code version in r1 and r3`. When no commit was read in either (the demo above is run outside a repository), the last line says that the versions of the code were not compared.
 
 An address belongs to one recording, so `diff` never matches by address. It matches a call, an exception or an I/O event by where it is in the code (file, function, line), and events at the same place by order. The answer says what each recording has, with the counts; it does not say which one is right. Two recordings of the same code and the same input give `the same in both` three times.
 
@@ -231,11 +259,28 @@ An `await` of another coroutine, or of `asyncio.sleep`, produces none. With `--j
 ```
 $ ormaos list
 1 recording in .ormaos, newest first
-r1  2026-11-13 14:38:30  exit 0  …ms  1 process, 322 calls, 7 exceptions (6 swallowed), 182 io  .venv/bin/python job.py
+r1  2026-11-13 14:38:30  complete  exit 0  …ms  1 process, 322 calls, 7 exceptions (6 swallowed), 182 io  .venv/bin/python job.py
 next: ormaos show r1
 ```
 
-`ormaos status` says the version, whether this Python can record, whether the command itself runs inside a recording, how many recordings there are, the last one, the ones still running and the ones left incomplete.
+Each recording has a state: `complete`, `incomplete` (a process ended without writing everything, or the run has no end record: `ormaos show` says which) or `in progress` (no end record yet, and its process is alive).
+
+`ormaos status` says the version, whether this Python can record, whether the command itself runs inside a recording, the limits of a recording (per process, with the variable that changes each), the space `.ormaos/` uses and its largest recording, how many recordings there are, the last one, the ones in progress and the ones left incomplete. Ormaos sets no limit on the size of `.ormaos/` and deletes nothing from it.
+
+## Recording less: `--only`
+
+```bash
+ormaos run --only calls,io -- python job.py        # the capabilities to record, separated by commas
+ormaos run --only context -- python train.py       # only the command, its processes, exit code, time and memory
+```
+
+The capabilities are `context`, `calls`, `exceptions`, `path` and `io`. `context` is always recorded. `path` also needs `calls` and a scope (`--path`). A name that is not a capability is rejected before anything runs, with exit code 2 and the list of names. The choice reaches every Python process of the recording (in `ORMAOS_CAPABILITIES`), and what was left out is in `not_collected`, with the reason.
+
+With `--only context` nothing is watched inside the program. With any other choice, the calls and exceptions that were not asked for are still followed while the program runs (the I/O and the lines are attached to them) and are left out when the recording is written: the recording is smaller, the program is not much faster.
+
+## Which code ran
+
+Before the command starts, `ormaos run` asks git for the commit and whether there are uncommitted changes, and keeps a hash, a flag, the number of changed files and a hash of the changes: no file name, no branch name, no content. `ormaos show` prints it and `ormaos diff` says when the two versions differ. Outside a repository, or without `git`, the recording says that the commit was not read, and why. A `with ormaos.record():` block starts no program inside yours: it reads the commit from the files of `.git` and says that uncommitted changes were not checked.
 
 ## In a script or a notebook: `with ormaos.record():`
 
@@ -248,7 +293,7 @@ with ormaos.record():
 
 The block is recorded into `.ormaos/` like a run, with the Python processes started inside it, and is read with the same commands. Only what runs inside the block is recorded.
 
-- Options: `path="job.py:sync_orders"` (one scope, or a list), `io=False`, `summary=True` (the short summary on stderr when the block ends; nothing is printed without it), `root="some/folder"` (the recordings go to that folder instead of `./.ormaos`; the reading commands only read `./.ormaos`).
+- Options: `path="job.py:sync_orders"` (one scope, or a list), `io=False`, `only="calls,io"` (or a list; a name that is not a capability raises `ValueError` when `record` is called, before the block), `summary=True` (the short summary on stderr when the block ends; nothing is printed without it), `root="some/folder"` (the recordings go to that folder instead of `./.ormaos`; the reading commands only read `./.ormaos`).
 - The object it gives has `name` (`r3`), `directory` and `reason` (why nothing is recorded, when that is the case).
 - If the recording cannot start, the block runs unrecorded and nothing is raised or printed. An exception of the block goes through unchanged.
 - Under `ormaos run`, the block is part of that recording.
@@ -263,7 +308,20 @@ ormaos guide --agents-md --write           # shows the change as a diff, then ad
 ormaos guide --agents-md --write FILE      # the same, for another file
 ```
 
-The guide is short and written for a coding agent: when to use Ormaos, where to start, how to follow addresses, what is not recorded. Without `--write`, no file is touched. [skills/ormaos/SKILL.md](skills/ormaos/SKILL.md) is the same guidance as a skill: copy the folder `skills/ormaos` into the skills folder of your agent.
+The guide is written for a coding agent and is read in one call. It starts with what Ormaos answers (what ran, how often, what was raised and caught, what I/O happened, what was not recorded), then how to ask, then how to compare two executions (record, change, record again, `ormaos diff`), then one short part per kind of program (web backend, jobs, tests, data, ML, AI apps, code written by agents) with the questions about the execution that each one asks and the verb that answers each, and it ends with the capabilities that this Python can record. Without `--write`, no file is touched. [skills/ormaos/SKILL.md](skills/ormaos/SKILL.md) is the same guidance as a skill: copy the folder `skills/ormaos` into the skills folder of your agent.
+
+## Exit codes
+
+| Command | Code | When |
+|---|---|---|
+| `ormaos run -- <command>` | the command's own | always, whatever was or was not recorded |
+| | 128 plus the signal number | the command was ended by a signal, as a shell reports it |
+| | `127` | the command was not found |
+| | `126` | the command could not be started |
+| | `2` | the options of `ormaos run` were not understood; the command did not run |
+| a reading verb, `guide` | `0` | it answered |
+| | `1` | the question has no answer: no such recording or address, nothing recorded there, a recording that cannot be read, a file that cannot be written (`guide --write`) |
+| | `2` | the command line was not understood |
 
 ## A process that ends early
 
@@ -297,8 +355,9 @@ What Ormaos does to your program:
 
 - **It takes one `sys.monitoring` tool id.** Ormaos uses tool id 4, or 3 when 4 is taken. A program that asks for that same id gets `ValueError: tool 4 is already in use`, and a program that takes all six ids cannot run under Ormaos. The ids of debuggers, coverage tools and profilers (0, 1, 2, 5) are free, and `sys.settrace` and `sys.setprofile` work as always. If your program turns Ormaos's tool off, recording stops there and `not_collected` says so.
 - **It sets the sqlite3 trace callback.** sqlite3 has no event for statements, so Ormaos sets the trace callback of each connection as soon as the connection is made: this is the one place where it sets something on an object of your program. If your program sets or clears the trace callback itself, your choice stays and works as always; the statements of that connection are not recorded after that, and `not_collected` names the connection and the line (when the call is made by Python code). If your program had already set a callback when Ormaos comes to set its own, yours is kept and called after Ormaos's, with the same statement; in that one case your callback has one more frame above it on the stack.
-- **`with ormaos.record():` changes the environment during the block.** It sets `ORMAOS_DIR`, `ORMAOS_PATH` and `ORMAOS_IO` in `os.environ` (that is how child processes find the recording), and when the block ends it puts each back to the value your program had, or removes it if it had none. Every recording of a block says so in `not_collected`.
+- **`with ormaos.record():` changes the environment during the block.** It sets `ORMAOS_DIR`, `ORMAOS_PATH` and `ORMAOS_IO` (and `ORMAOS_CAPABILITIES` when `only=` is given) in `os.environ` (that is how child processes find the recording), and when the block ends it puts each back to the value your program had, or removes it if it had none. Every recording of a block says so in `not_collected`.
 - **Your program can see Ormaos.** `.ormaos/` is created in the current directory. Under `ormaos run`, `ORMAOS_DIR` is in the environment, and a few modules (`ormaos` and some of the standard library) are already imported when your program starts.
+- **`ormaos run` runs `git` before your command.** Three read-only git commands in the working directory (`rev-parse`, `status`, `diff`), with `GIT_OPTIONAL_LOCKS=0` so that nothing is written to the repository, each given 5 seconds.
 - **`ormaos run` waits a moment at the end.** After the command has ended, it waits up to one second for Python processes of the recording that are still alive, before it prints the summary.
 - **A signal by exit code.** When the command is ended by a signal, `ormaos run` exits with 128 plus the signal number, as a shell reports it.
 
@@ -329,6 +388,8 @@ What a recording can say imprecisely:
 - In SQL, a double-quoted word after `ON`, `AS`, `FROM`, `JOIN` and similar, or next to a dot, is kept as a name. SQLite reads such a word as a string when no column has that name, so a string written that way is recorded.
 - A secret that is part of a URL path (`/reset/<token>`) is recorded with the path.
 - On the command line, every word that is not an option, a script or a module is hidden, also a harmless one such as a subcommand.
+- The hash of the uncommitted changes covers the files git tracks. Two recordings whose only difference is in a file that git does not track have the same hash.
+- In text, a name of your program that is one plain word is printed without quotes, whatever the word says. In `--json` it is in a field that `program_data` names.
 
 Tested on Linux only.
 

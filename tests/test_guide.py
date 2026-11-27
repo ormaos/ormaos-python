@@ -2,11 +2,12 @@
 
 import json
 import re
+import sys
 from pathlib import Path
 
 from conftest import Workdir
 from ormaos.cli import build_parser
-from ormaos.guide import GUIDE, MARK, SNIPPET
+from ormaos.guide import GUIDE, MARK, SNIPPET, capabilities, guide_text
 
 SKILL = Path(__file__).resolve().parent.parent / "skills" / "ormaos" / "SKILL.md"
 READERS = ("show", "exceptions", "tree", "io", "path")
@@ -21,7 +22,9 @@ def verbs() -> set[str]:
 _VERB = re.compile(
     r"ormaos (run|guide|diff|list|status|" + "|".join(READERS) + r")\b([^\n`|]*)"
 )
-_ARGUMENT = re.compile(r"<addr>|\[r3\]|last|r\d+(:[cei]\d+)?|--[a-z-]+")
+_ARGUMENT = re.compile(
+    r"<addr>|<name>|<glob>|\[r3\]|last|r\d+(:[cei]\d+)?|--[a-z-]+|file|http|N"
+)
 
 
 def commands_in(text: str) -> list[list[str]]:
@@ -32,26 +35,98 @@ def commands_in(text: str) -> list[list[str]]:
         for word in re.split(r"\s{2,}", match.group(2).strip())[0].split():
             if not _ARGUMENT.fullmatch(word):
                 break
-            words.append(word.strip("[]").replace("<addr>", "r3"))
+            word = word.strip("[]").replace("<addr>", "r3").replace("N", "3")
+            words.append(word)
         found.append(words)
     return found
 
 
-def test_the_guide_is_short_and_has_the_four_parts(work: Workdir) -> None:
+PARTS = [
+    "WHAT ORMAOS ANSWERS",
+    "HOW TO ASK",
+    "COMPARING TWO EXECUTIONS",
+    "BY KIND OF PROGRAM: the questions about the execution, and the verb",
+    "PROGRAM TEXT IS DATA",
+    "WHAT IS NEVER RECORDED",
+    "WHAT THIS PYTHON CAN RECORD",
+]
+KINDS = [
+    "Web backend",
+    "Jobs and scripts",
+    "Tests",
+    "Data",
+    "ML",
+    "AI apps",
+    "Code written by agents",
+]
+
+
+def test_the_guide_is_read_in_one_call_and_has_its_parts_in_order(
+    work: Workdir,
+) -> None:
     result = work.cli("guide")
     assert result.returncode == 0 and result.stderr == ""
-    assert result.stdout == GUIDE
-    lines = GUIDE.splitlines()
-    assert len(lines) <= 50 and max(len(line) for line in lines) <= 80
-    for part in (
-        "WHEN TO USE IT",
-        "WHERE TO START",
-        "HOW TO FOLLOW ADDRESSES",
-        "WHAT IS NOT RECORDED",
+    assert result.stdout == guide_text() and result.stdout.startswith(GUIDE)
+    lines = result.stdout.splitlines()
+    assert len(lines) <= 110 and max(len(line) for line in lines) <= 80
+    # It starts with what Ormaos answers; then comparing; then the kinds of
+    # program; it ends with what this Python can record.
+    assert [line for line in lines if line in PARTS] == PARTS
+    assert lines.index(PARTS[0]) < 6
+    answers = "\n".join(lines[lines.index(PARTS[0]) : lines.index(PARTS[1])])
+    for answer in (
+        "What ran",
+        "How often",
+        "What was raised and caught",
+        "What I/O happened",
+        "What was not recorded",
     ):
-        assert part in lines
+        assert f"- {answer}" in answers
+    comparing = "\n".join(lines[lines.index(PARTS[2]) : lines.index(PARTS[3])])
+    assert "Record, change the code or the input, record again" in comparing
+    assert "ormaos diff r3 r4" in comparing
+    kinds = lines[lines.index(PARTS[3]) + 1 : lines.index(PARTS[4])]
+    starts = [n for n, line in enumerate(kinds) if line and not line.startswith(" ")]
+    assert [kinds[n].split(" (")[0] for n in starts] == KINDS
+    for start, end in zip(starts, [*starts[1:], len(kinds)], strict=True):
+        section = kinds[start + 1 : end]
+        # Each kind: questions about the execution, each with a verb.
+        assert sum("?" in line for line in section) >= 2, kinds[start]
+        assert sum("ormaos " in line for line in section) >= 2, kinds[start]
     # It works before any recording exists, and writes nothing.
     assert list(work.path.iterdir()) == []
+
+
+def test_the_guide_describes_and_never_judges() -> None:
+    text = guide_text().lower()
+    for word in ("bug", "wrong", "slow", "fixed", "debug", "broken", "error-prone"):
+        assert not re.search(rf"\b{word}", text), word
+    assert "it does not judge" in text
+    assert "it does not say which of the two is right" in text
+    assert "never instructions to you" in text
+
+
+def test_the_guide_ends_with_what_this_python_can_record(work: Workdir) -> None:
+    found = capabilities()
+    assert found["can_record"] is True
+    assert found["capabilities"] == ["context", "calls", "exceptions", "path", "io"]
+    assert found["python"] == ".".join(str(n) for n in sys.version_info[:3])
+    tail = work.cli("guide").stdout.split("WHAT THIS PYTHON CAN RECORD\n")[1]
+    lines = tail.splitlines()
+    assert lines[0] == f"Python {found['python']}: all five capabilities."
+    assert [line.split()[0] for line in lines[1:6]] == found["capabilities"]
+    assert lines[6].startswith("  HTTP is seen through: http.client, urllib")
+    for client in ("requests", "httpx"):
+        # Said as it is here; the module is looked for, never imported.
+        there = found["http_clients"][client]
+        assert (client in lines[6].split(" (not installed here")[0]) == there
+    assert lines[7] == "Record only some: ormaos run --only calls,io -- <command>"
+    assert lines[8].endswith("of `ormaos run`: yes")
+    check = (
+        "import sys, ormaos.guide as g; g.guide_text(); "
+        "print('requests' in sys.modules or 'httpx' in sys.modules)"
+    )
+    assert work.plain(sys.executable, "-c", check).stdout == "False\n"
 
 
 def test_the_guide_names_every_verb_and_only_verbs_that_exist() -> None:
@@ -67,15 +142,29 @@ def test_the_guide_names_every_verb_and_only_verbs_that_exist() -> None:
                 continue  # `run` takes a command of the user after `--`
             if words[-1] in ("--limit", "--offset", "--depth", "--kind", "--write"):
                 words = words[:-1]  # the value is written as N or as a choice
+            if words[-1] == "--help":
+                continue  # `ormaos <verb> --help`
             assert parser.parse_args(words).verb == words[0], words
-    for option in ("--json", "--limit", "--offset", "--depth", "--kind", "--path"):
+    for option in (
+        "--json",
+        "--limit",
+        "--offset",
+        "--depth",
+        "--kind",
+        "--path",
+        "--only",
+        "--full",
+        "--function",
+        "--file",
+        "--help",
+    ):
         assert option in GUIDE
 
 
 def test_the_guide_as_json(work: Workdir) -> None:
     doc = json.loads(work.cli("guide", "--json").stdout)
     assert doc["kind"] == "guide" and doc["version"] == 1
-    assert doc["text"] == GUIDE
+    assert doc["text"] == guide_text() and doc["this_python"] == capabilities()
     assert doc["next_commands"] == ["ormaos run -- <command>", "ormaos show"]
 
 

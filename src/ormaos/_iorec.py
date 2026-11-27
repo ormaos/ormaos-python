@@ -35,6 +35,7 @@ from _weakref import ref as _ref
 from types import CodeType, FrameType
 from typing import Any
 
+from ormaos._data import data
 from ormaos._shape import type_name
 
 _mon = sys.monitoring
@@ -159,7 +160,10 @@ NOT_COLLECTED = [
     },
 ]
 NOT_COLLECTED_OFF = [
-    {"what": "io", "reason": "I/O recording was turned off (--no-io)"},
+    {
+        "what": "io",
+        "reason": "I/O recording was turned off (--no-io, or --only without io)",
+    },
     {
         "what": "whether the Python programs a process started reported",
         "reason": "not checked: the Python programs a process starts are "
@@ -565,7 +569,7 @@ class IoRecorder:
             notes.append(
                 (
                     f"io: reads of the {_plural(files, 'file')} opened at "
-                    f"{base(file)}:{line}",
+                    f"{data(base(file))}:{line}",
                     "opened for reading, and no `read` call by Python code was "
                     "seen on a file of that name: if it was read, that was inside "
                     "C code (a file that is iterated, `for line in f`, "
@@ -576,7 +580,7 @@ class IoRecorder:
             notes.append(
                 (
                     f"io: writes to the {_plural(files, 'file')} opened at "
-                    f"{base(file)}:{line}",
+                    f"{data(base(file))}:{line}",
                     "opened for writing, and no `write` call by Python code was "
                     "seen on a file of that name: if it was written, that was "
                     "inside C code (`print(..., file=f)`, `csv.writer`)",
@@ -584,7 +588,8 @@ class IoRecorder:
             )
         for (kind, file, line), times in self._gaps.items():
             what, reason = _GAPS[kind]
-            notes.append((f"{what}, at {base(file)}:{line} ({_times(times)})", reason))
+            place = f"{data(base(file))}:{line}"
+            notes.append((f"{what}, at {place} ({_times(times)})", reason))
         left_out = len(notes) - _MAX_GAP_NOTES + self._gaps_left_out
         if left_out > 0:
             notes = notes[:_MAX_GAP_NOTES]
@@ -979,7 +984,7 @@ class IoRecorder:
         self._rec._note(
             f"io: the statements of sqlite3 connection {db} after this point",
             "the program set or cleared the trace callback of this connection "
-            f"(at {name}:{sys._getframe(2).f_lineno}); its choice was left in "
+            f"(at {data(name)}:{sys._getframe(2).f_lineno}); its choice was left in "
             "place, and the statements after that were not recorded",
         )
 

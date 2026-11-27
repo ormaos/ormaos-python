@@ -85,7 +85,13 @@ def check(found: Row, cwd: Path, recording: str = "last") -> dict[str, Any]:
     the limits of the row. Returns the overview."""
     doc = ask(cwd, "show", recording)
     assert doc["complete"] is True, doc["incomplete"]
-    notes = [n["what"] for n in doc["not_collected"] if not n.get("always")]
+    # A note about the code version (no git repository here) is not a limit
+    # of the row.
+    notes = [
+        n["what"]
+        for n in doc["not_collected"]
+        if not n.get("always") and n.get("about") != "code"
+    ]
     for limit in found.limits:
         assert any(note.startswith(limit.note) for note in notes), (limit.note, notes)
     for note in notes:

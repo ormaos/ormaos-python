@@ -29,11 +29,26 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ormaos._command import is_python
+from ormaos._data import data
 
 FORMAT = "provisional-0"
 ROOT = ".ormaos"
 
 _DIR_NAME = re.compile(r"r([1-9]\d*)")
+# What makes two I/O events the same thing done, besides the place.
+IO_FIELDS = (
+    "target",
+    "mode",
+    "db",
+    "table",
+    "sql",
+    "argc",
+    "scheme",
+    "host",
+    "port",
+    "status",
+    "out",
+)
 
 type Record = dict[str, Any]
 
@@ -68,6 +83,11 @@ class Process:
     io_counts: dict[str, int] = field(default_factory=dict)
     first_call: str | None = None  # the address of its first call
     call_ids: Any = None  # overview only: the ids of its calls, sorted
+    # The I/O events grouped by what was done and by the line that caused it:
+    # the key of the group -> [how many, the first event]. Filled in both ways
+    # of reading, so that an overview can say what was repeated.
+    io_groups: dict[Any, list[Any]] = field(default_factory=dict)
+    io_ids: Any = None  # the ids of its I/O events, sorted
 
     @property
     def ending_text(self) -> str:
@@ -103,6 +123,7 @@ class Recording:
     number: int
     path: str
     header: Record
+    raw: Record = field(default_factory=dict)  # the header line as written
     end: Record | None = None
     processes: list[Process] = field(default_factory=list)
     not_collected: list[Record] = field(default_factory=list)
@@ -263,6 +284,10 @@ def _well_formed(rec: Record) -> bool:
     return True
 
 
+def _hashable(value: Any) -> Any:
+    return value if isinstance(value, str | int | float | bool | None) else str(value)
+
+
 def _note(what: str, reason: str) -> Record:
     return {"k": "not_collected", "what": what, "reason": reason}
 
@@ -279,6 +304,7 @@ def _load_process(path: str, overview: bool = False) -> Process:
     proc = Process(index=0, path=path, header={})
     checkpoints: list[Record] = []
     ids = array("q")
+    io_ids = array("q")
     bad = 0
     first = True
     # Does the file end with everything written? True after the header, then
@@ -334,6 +360,21 @@ def _load_process(path: str, overview: bool = False) -> Process:
                 proc.io_counts[io_kind] = proc.io_counts.get(io_kind, 0) + int(
                     rec.get("n", 1)
                 )
+                io_ids.append(rec["id"])
+                key = (
+                    io_kind,
+                    rec.get("op"),
+                    *(_hashable(rec.get(name)) for name in IO_FIELDS),
+                    rec.get("file"),
+                    rec.get("line"),
+                )
+                group = proc.io_groups.get(key)
+                if group is None:
+                    proc.io_groups[key] = [int(rec.get("n", 1)), rec]
+                else:
+                    group[0] += int(rec.get("n", 1))
+                    if rec["id"] < group[1]["id"]:
+                        group[1] = rec
                 if not overview or io_kind == "subprocess":
                     proc.io.append(rec)
             elif kind == "not_collected":
@@ -364,6 +405,7 @@ def _load_process(path: str, overview: bool = False) -> Process:
     proc.calls.sort(key=lambda rec: rec.get("id", 0))
     proc.exceptions.sort(key=lambda rec: rec.get("id", 0))
     proc.io.sort(key=lambda rec: rec.get("id", 0))
+    proc.io_ids = array("q", sorted(io_ids))
     for call in proc.calls:  # every call, or in an overview the few read in full
         if type(call.get("thread")) is int:
             proc.call_threads.add(call["thread"])
@@ -470,7 +512,8 @@ def _missing_children(processes: list[Process]) -> None:
             if other.parent == proc.index and not other.header.get("forked")
         )
         if started > here:
-            place = f"{os.path.basename(str(first.get('file')))}:{first.get('line')}"
+            place = f"{data(os.path.basename(str(first.get('file'))))}:"
+            place += str(first.get("line"))
             proc.not_collected.append(
                 _note(
                     f"{started - here} of the {started} Python programs that "
@@ -551,6 +594,7 @@ def load(path: str, overview: bool = False) -> Recording:
         records, _bad = _read_lines(run_path)
         for rec in records:
             if rec.get("kind") == "run":
+                recording.raw = rec
                 recording.header = flat_header(rec)
             elif rec.get("k") == "end":
                 recording.end = rec
@@ -582,8 +626,15 @@ def load(path: str, overview: bool = False) -> Recording:
     call_n = 0
     exc_n = 0
     io_n = 0
+    io_seen = 0
     for index, proc in enumerate(processes, start=1):
         proc.index = index
+        # The address of the first event of each I/O group: its place among
+        # the I/O events of the recording, in the order of their ids.
+        for group in proc.io_groups.values():
+            at = bisect_left(proc.io_ids, group[1]["id"])
+            group.append(f"{prefix}:i{io_seen + at + 1}")
+        io_seen += len(proc.io_ids)
         if overview:
             _overview_addresses(proc, prefix, call_n, exc_n)
             call_n += proc.n_calls
@@ -629,7 +680,11 @@ def load(path: str, overview: bool = False) -> Recording:
     )
     if scopes and not any(proc.has_path for proc in processes):
         recording.not_collected.append(
-            _note("path", f"no call matched the scope {', '.join(scopes)}")
+            _note(
+                "path",
+                "no call matched the scope "
+                + ", ".join(data(scope) for scope in scopes),
+            )
         )
     if not processes:
         recording.not_collected.append(

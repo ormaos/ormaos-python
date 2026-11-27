@@ -15,6 +15,7 @@ def record(
     io: bool = True,
     summary: bool = False,
     root: str | None = None,
+    only: tuple[str, ...] | list[str] | str | None = None,
 ) -> "Session":
     """Record a block of code: ``with ormaos.record(): ...``.
 
@@ -26,7 +27,19 @@ def record(
     ``"file.py:function"`` or ``"function"``; one or several). ``io=False``
     leaves I/O out. ``summary=True`` prints the short summary on stderr when
     the block ends.
+
+    ``only`` records only the capabilities named, ``"calls,io"`` or
+    ``["calls", "io"]``, out of ``context``, ``calls``, ``exceptions``,
+    ``path`` and ``io``; ``context`` is always recorded. A name that is not a
+    capability raises ``ValueError`` here, before the block starts.
     """
     from ormaos._session import Session
 
-    return Session(path=path, io=io, summary=summary, root=root)
+    chosen = None
+    if only is not None:
+        from ormaos._capabilities import choose
+
+        scopes = [path] if isinstance(path, str) else list(path)
+        chosen = choose(only, scopes, io)
+        io = "io" in chosen
+    return Session(path=path, io=io, summary=summary, root=root, only=chosen)

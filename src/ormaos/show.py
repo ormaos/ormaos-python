@@ -8,7 +8,16 @@ addresses for the next question.
 import os
 from typing import Any
 
-from ormaos.recording import FORMAT, ROOT, Process, Record, Recording, recording_numbers
+from ormaos._data import mark
+from ormaos.recording import (
+    FORMAT,
+    IO_FIELDS,
+    ROOT,
+    Process,
+    Record,
+    Recording,
+    recording_numbers,
+)
 from ormaos.summary import (
     TAKEN,
     display_path,
@@ -21,6 +30,7 @@ from ormaos.summary import (
 VERSION = 1
 MAX_GROUPS = 10
 MAX_ADDRESSES = 5
+MAX_IO_GROUPS = 5
 
 
 class NotFound(Exception):
@@ -123,7 +133,71 @@ def _swallowed(group: list[Record], cwd: str) -> dict[str, Any]:
     }
 
 
-def document(recording: Recording, cwd: str = "") -> dict[str, Any]:
+def io_entry(event: Record, cwd: str) -> dict[str, Any]:
+    """One I/O event, or the first of a group, as the documents show it."""
+    entry: dict[str, Any] = {"io_kind": event.get("kind"), "op": event.get("op")}
+    for name in IO_FIELDS:
+        if name in event:
+            entry[name] = event[name]
+    if entry["io_kind"] in ("file", "sqlite") and isinstance(entry.get("target"), str):
+        entry["target"] = display_path(entry["target"], cwd)
+    if event.get("query"):
+        entry["query_string"] = "not recorded"
+    entry["at"] = _where(event, cwd)
+    return entry
+
+
+def _io_groups(recording: Recording, cwd: str) -> tuple[list[dict[str, Any]], int]:
+    """The I/O that was repeated, by what was done and by the line of user
+    code that caused it: the largest groups first. And how many more."""
+    groups = [
+        group
+        for proc in recording.processes
+        for group in proc.io_groups.values()
+        if group[0] > 1
+    ]
+    groups.sort(key=lambda group: -group[0])
+    shown = [
+        {**io_entry(group[1], cwd), "count": group[0], "first": group[2]}
+        for group in groups[:MAX_IO_GROUPS]
+    ]
+    return shown, max(0, len(groups) - MAX_IO_GROUPS)
+
+
+def code_version(recording: Recording) -> dict[str, Any]:
+    """The git commit the recording ran, and whether there were uncommitted
+    changes, as the parent read them before the program started."""
+    git = recording.header.get("git")
+    if not isinstance(git, dict):
+        return {
+            "commit": None,
+            "dirty": None,
+            "changed_files": None,
+            "changes": None,
+            "not_read": "the recording was made by a version of ormaos that did "
+            "not read the git commit",
+        }
+    return {
+        "commit": git.get("commit") if isinstance(git.get("commit"), str) else None,
+        "dirty": git.get("dirty") if isinstance(git.get("dirty"), bool) else None,
+        "changed_files": git.get("changed_files"),
+        "changes": git.get("changes") if isinstance(git.get("changes"), str) else None,
+        "not_read": git.get("not_read"),
+    }
+
+
+def _code_notes(code: dict[str, Any]) -> list[dict[str, Any]]:
+    if not code["not_read"]:
+        return []
+    what = (
+        "whether the code had uncommitted changes"
+        if code["commit"]
+        else "the git commit of the code"
+    )
+    return [{"what": what, "reason": code["not_read"], "about": "code"}]
+
+
+def document(recording: Recording, cwd: str = "", full: bool = False) -> dict[str, Any]:
     header = recording.header
     end = recording.end or {}
     exceptions = recording.exceptions
@@ -136,10 +210,13 @@ def document(recording: Recording, cwd: str = "") -> dict[str, Any]:
         for note in proc.header.get("not_collected", []):
             if note not in always:
                 always.append(note)
+    code = code_version(recording)
     not_collected = [
         {"what": n.get("what"), "reason": n.get("reason")}
         for n in recording.not_collected
-    ] + [
+    ]
+    not_collected += _code_notes(code)
+    not_collected += [
         {"what": n.get("what"), "reason": n.get("reason"), "always": True}
         for n in always
     ]
@@ -155,7 +232,11 @@ def document(recording: Recording, cwd: str = "") -> dict[str, Any]:
         following.append(recording.name)
         commands.append(f"ormaos io {recording.name}")
 
-    return {
+    io_groups, io_groups_not_shown = _io_groups(recording, cwd)
+    if io_groups:
+        following.append(io_groups[0]["first"])
+        commands.append(f"ormaos io {io_groups[0]['first']}")
+    doc = {
         "kind": "show",
         "version": VERSION,
         "format": FORMAT,
@@ -170,6 +251,8 @@ def document(recording: Recording, cwd: str = "") -> dict[str, Any]:
             "env_names": header.get("env_names"),
             "platform": header.get("platform"),
             "started": header.get("started"),
+            "git": code,
+            "only": header.get("only"),
             "exit_code": end.get("exit_code"),
             "signal": end.get("signal"),
             "duration_s": _seconds(end.get("dur")),
@@ -197,6 +280,8 @@ def document(recording: Recording, cwd: str = "") -> dict[str, Any]:
             ],
         },
         "io": io_by_kind,
+        "io_repeated": io_groups,
+        "io_repeated_not_shown": io_groups_not_shown,
         "swallowed": [_swallowed(group, cwd) for group in groups[:MAX_GROUPS]],
         "swallowed_groups_not_shown": max(0, len(groups) - MAX_GROUPS),
         "uncaught": [
@@ -211,3 +296,11 @@ def document(recording: Recording, cwd: str = "") -> dict[str, Any]:
         "next": following,
         "next_commands": commands,
     }
+    if full:
+        # The first line of every file of the recording, as it was written.
+        doc["full"] = True
+        doc["headers"] = {
+            "run": recording.raw,
+            "processes": [proc.raw for proc in recording.processes],
+        }
+    return mark(doc)

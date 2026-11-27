@@ -120,7 +120,7 @@ def test_a_killed_program_is_read_as_far_as_it_was_written(work: Workdir) -> Non
 
     listed = json.loads(work.cli("list", "--json").stdout)["recordings"][0]
     assert listed["complete"] is False and listed["running"] is False
-    assert "exit 137 (signal 9), incomplete" in work.cli("list").stdout
+    assert "  incomplete  exit 137 (signal 9)  " in work.cli("list").stdout
     status = json.loads(work.cli("status", "--json").stdout)
     assert status["incomplete"] == ["r1"] and status["running"] == []
 
@@ -168,8 +168,8 @@ def test_a_recording_that_is_still_running_is_listed_as_running(
             time.sleep(0.02)
         status = json.loads(work.cli("status", "--json").stdout)
         assert status["running"] == ["r1"] and status["incomplete"] == []
-        assert "running now: r1" in work.cli("status").stdout
-        assert "no exit code, running" in work.cli("list").stdout
+        assert "in progress now: r1" in work.cli("status").stdout
+        assert "  in progress  no exit code  " in work.cli("list").stdout
         # Reading while it runs: what was written so far.
         doc = json.loads(work.cli("show", "--json").stdout)
         assert doc["complete"] is False and doc["counts"]["calls"] >= 40

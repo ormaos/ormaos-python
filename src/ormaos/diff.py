@@ -12,7 +12,8 @@ from collections.abc import Callable, Hashable
 from typing import Any
 
 from ormaos.recording import Record, Recording
-from ormaos.render import io_label
+from ormaos.render import code_text, io_label
+from ormaos.show import code_version
 from ormaos.summary import display_path
 from ormaos.verbs import VERSION, Problem, _finish, _io_entry, _seconds, _status
 
@@ -201,7 +202,7 @@ def _io(a: Recording, b: Recording) -> tuple[list[dict[str, Any]], int]:
         out.append(
             {
                 **entry,
-                "label": io_label(entry),
+                "label": io_label(entry, marked=False),
                 "file": at.get("file"),
                 "fn": at.get("fn"),
                 "a": _side(
@@ -248,6 +249,66 @@ def _notes(recording: Recording) -> list[dict[str, Any]]:
     return seen
 
 
+def _code(a: Recording, b: Recording) -> dict[str, Any]:
+    """Did the two recordings run the same version of the code, as far as git
+    says? ``differs`` is true, false, or None when that cannot be told."""
+    one, other = code_version(a), code_version(b)
+    names = f"{a.name} and {b.name}"
+    differs: bool | None
+    if not one["commit"] or not other["commit"]:
+        differs = None
+        missing = [r.name for r, c in ((a, one), (b, other)) if not c["commit"]]
+        text = f"cannot be compared: no git commit read in {' and '.join(missing)}"
+    elif one["commit"] != other["commit"]:
+        differs = True
+        text = (
+            f"the two code versions differ: {code_text(one)} in {a.name}, "
+            f"{code_text(other)} in {b.name}"
+        )
+    elif one["dirty"] is None or other["dirty"] is None:
+        differs = None
+        text = (
+            f"the same git commit {one['commit'][:10]} in {names}; uncommitted "
+            "changes were not checked in both, so the code may differ"
+        )
+    elif not one["dirty"] and not other["dirty"]:
+        differs = False
+        text = (
+            f"the same code version in {names}: git commit {one['commit'][:10]}, "
+            "no uncommitted changes"
+        )
+    elif one["dirty"] != other["dirty"] or (
+        one["changes"] and other["changes"] and one["changes"] != other["changes"]
+    ):
+        differs = True
+        text = (
+            f"the two code versions differ: the same git commit "
+            f"{one['commit'][:10]}, and the uncommitted changes are not the same "
+            f"({_changes(one)} in {a.name}, {_changes(other)} in {b.name})"
+        )
+    elif one["changes"] and one["changes"] == other["changes"]:
+        differs = False
+        text = (
+            f"the same git commit {one['commit'][:10]} and the same uncommitted "
+            f"changes to tracked files in {names} (files that git does not track "
+            "are not compared)"
+        )
+    else:
+        differs = None
+        text = (
+            f"the same git commit {one['commit'][:10]} with uncommitted changes "
+            f"in {names}; whether they are the same changes is not known"
+        )
+    return {"a": one, "b": other, "differs": differs, "text": text}
+
+
+def _changes(code: dict[str, Any]) -> str:
+    if not code["dirty"]:
+        return "none"
+    files = code.get("changed_files")
+    return f"{files} files changed" if files != 1 else "1 file changed"
+
+
 def diff(a: Recording, b: Recording, limit: int = 20) -> dict[str, Any]:
     """What ``b`` did differently from ``a``, as a document."""
     if a.name == b.name:
@@ -262,6 +323,7 @@ def diff(a: Recording, b: Recording, limit: int = 20) -> dict[str, Any]:
         "a": ctx_a,
         "b": ctx_b,
         "matched_by": "file, function and line of the code, then order; never address",
+        "code": _code(a, b),
         "context": [
             {"what": name, "a": ctx_a[name], "b": ctx_b[name]}
             for name in (
@@ -318,7 +380,15 @@ def diff(a: Recording, b: Recording, limit: int = 20) -> dict[str, Any]:
         "only_b": [note for note in notes_b if note not in notes_a],
         "in_both": len([note for note in notes_a if note in notes_b]),
     }
-    doc["not_compared"] = NOT_COMPARED
+    doc["not_compared"] = list(NOT_COMPARED)
+    if not doc["code"]["a"]["commit"] and not doc["code"]["b"]["commit"]:
+        # Nothing is known of either version: said with what is not compared.
+        doc["not_compared"].append(
+            {
+                "what": "the versions of the code",
+                "reason": f"no git commit was read in {a.name} and {b.name}",
+            }
+        )
     commands += [f"ormaos show {a.name}", f"ormaos show {b.name}"]
     return _finish(doc, _spread(commands))
 

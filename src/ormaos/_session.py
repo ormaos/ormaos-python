@@ -14,6 +14,8 @@ import time
 from types import TracebackType
 from typing import Any, Literal
 
+from ormaos._capabilities import ENV as _ONLY
+
 _ENV = ("ORMAOS_DIR", "ORMAOS_PATH", "ORMAOS_IO")
 # The one thing a block changes in the program it records. It is said in
 # every recording of a block.
@@ -37,8 +39,10 @@ class Session:
         io: bool = True,
         summary: bool = False,
         root: str | None = None,
+        only: list[str] | None = None,
     ) -> None:
         self._scopes = [path] if isinstance(path, str) else list(path)
+        self._only = only  # the capabilities to record, already checked
         self._io = io
         self._summary = summary
         self._root = root
@@ -75,6 +79,7 @@ class Session:
             self.directory = active._dir
             self.name = os.path.basename(active._dir)
             return
+        from ormaos import _git
         from ormaos.recording import ROOT
         from ormaos.runner import append, new_recording, run_header
 
@@ -85,19 +90,41 @@ class Session:
         if target:
             command.append(str(target))
         run_file = os.path.join(directory, "run.jsonl")
-        append(run_file, run_header(command, self._cwd, sorted(os.environ), "record"))
-        append(run_file, {"k": "not_collected", **ENVIRONMENT_NOTE})
+        header = run_header(
+            command,
+            self._cwd,
+            sorted(os.environ),
+            "record",
+            _git.from_files(self._cwd),
+            self._only,
+        )
+        append(run_file, header)
+        note = dict(ENVIRONMENT_NOTE)
+        names: tuple[str, ...] = _ENV
+        if self._only is not None:
+            # One more variable carries the choice of capabilities.
+            names = (*_ENV, _ONLY)
+            note["reason"] = note["reason"].replace(
+                "ORMAOS_PATH and ORMAOS_IO", f"ORMAOS_PATH, ORMAOS_IO and {_ONLY}"
+            )
+        append(run_file, {"k": "not_collected", **note})
         # The Python processes started inside the block find the recording
         # through the environment, as under `ormaos run`. It is put back when
         # the block ends.
-        self._env = {name: os.environ.get(name) for name in _ENV}
+        self._env = {name: os.environ.get(name) for name in names}
+        if self._only is not None:
+            os.environ[_ONLY] = ",".join(self._only)
         os.environ["ORMAOS_DIR"] = directory
         os.environ["ORMAOS_PATH"] = ",".join(self._scopes)
         os.environ["ORMAOS_IO"] = "1" if self._io else "0"
         self._started = time.perf_counter_ns()
         self._times = os.times()
         recorder = _recorder.Recorder(
-            directory, scopes=self._scopes, io=self._io, started_by="record"
+            directory,
+            scopes=self._scopes,
+            io=self._io,
+            started_by="record",
+            capabilities=self._only,
         )
         recorder.start()
         self._recorder = recorder

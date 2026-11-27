@@ -1,10 +1,15 @@
 """Turn the JSON document of a verb into a few lines of text.
 
 Facts only, short, and the last line is always ``next:`` with the commands
-for the next question.
+for the next question. Every string that comes from the recorded program goes
+through ``data``: one plain word as it is, anything else quoted on one line.
 """
 
+import re
+import time
 from typing import Any
+
+from ormaos._data import data
 
 MAX_ARGS = 90
 
@@ -15,13 +20,13 @@ def shape_text(shape: Any) -> str:
     """``str[14]``, ``list[40 parse.Order]``, ``dict[3]``, ``int``."""
     if not isinstance(shape, dict):
         return "?"
-    name = str(shape.get("type", "?"))
+    name = data(shape.get("type", "?"))
     if "len" not in shape:
         return name
     inner = str(shape["len"])
     kinds = shape.get("items")
     if isinstance(kinds, dict) and len(kinds) == 1:
-        inner += f" {next(iter(kinds))}"
+        inner += f" {data(next(iter(kinds)))}"
         if shape.get("sampled"):
             inner += f" in the first {shape['sampled']}"
     return f"{name}[{inner}]"
@@ -40,7 +45,11 @@ def duration_text(seconds: Any) -> str:
 def _place(where: Any) -> str:
     if not isinstance(where, dict):
         return "?"
-    return f"{where.get('file', '?')}:{where.get('line', '?')}"
+    return f"{data(where.get('file', '?'))}:{where.get('line', '?')}"
+
+
+def _fn(where: Any) -> str:
+    return data(where.get("fn")) if isinstance(where, dict) else "?"
 
 
 def _next(doc: Doc) -> str:
@@ -49,9 +58,17 @@ def _next(doc: Doc) -> str:
 
 
 def _signature(node: Doc) -> str:
-    args = ", ".join(f"{k}: {shape_text(v)}" for k, v in node.get("args", {}).items())
-    if len(args) > MAX_ARGS:
-        args = args[: MAX_ARGS - 3] + "..."
+    # Cut between arguments, never inside one: a quoted name stays whole.
+    parts: list[str] = []
+    used = 0
+    for key, value in node.get("args", {}).items():
+        part = f"{data(key)}: {shape_text(value)}"
+        if parts and used + len(part) > MAX_ARGS:
+            parts.append("...")
+            break
+        parts.append(part)
+        used += len(part) + 2
+    args = ", ".join(parts)
     out = node.get("out")
     if out == "returned":
         tail = f" -> {shape_text(node.get('ret'))}"
@@ -59,7 +76,7 @@ def _signature(node: Doc) -> str:
         tail = f" -> {out}"
     else:
         tail = ""
-    return f"{node.get('fn')}({args}){tail}"
+    return f"{data(node.get('fn'))}({args}){tail}"
 
 
 def _who(entry: Doc) -> str:
@@ -89,7 +106,8 @@ def _node_line(node: Doc) -> str:
         parts.append(where)
     for group in node.get("handled_here", []):
         parts.append(
-            f"[{group['status']} {group['count']}x {group['type']}: {group['address']}]"
+            f"[{group['status']} {group['count']}x {data(group['type'])}: "
+            f"{group['address']}]"
         )
     if node["calls_below"] and node["depth"] >= 0:
         parts.append(f"calls below: {node['calls_below']}")
@@ -99,13 +117,36 @@ def _node_line(node: Doc) -> str:
 def _tree(doc: Doc) -> list[str]:
     lines = []
     if doc.get("ancestors"):
-        chain = " > ".join(f"{a['address']} {a['fn']}" for a in doc["ancestors"])
+        chain = " > ".join(f"{a['address']} {_fn(a)}" for a in doc["ancestors"])
         lines.append(f"inside: {chain}")
-    if not doc["nodes"]:
+    chosen = doc.get("filter")
+    if chosen:
+        asked = []
+        if chosen.get("file_glob") is not None:
+            asked.append(f"--file {data(chosen['file_glob'])}")
+        if chosen.get("function") is not None:
+            asked.append(f"--function {data(chosen['function'])}")
+        where = doc.get("root") or doc["recording"]
+        head = (
+            f"{where}: {doc['matched']} of the {_plural(doc['looked_at'], 'call')} "
+            f"{'matches' if doc['matched'] == 1 else 'match'} {' and '.join(asked)}"
+        )
+        if doc["matched"]:
+            names = ", ".join(f"{n} {data(fn)}" for fn, n in doc["by_fn"].items())
+            head += f" ({names}; {doc['raised']} raised)"
+        lines.append(head)
+    elif not doc["nodes"]:
         lines.append(f"{doc['recording']}: no calls recorded")
+    if doc.get("note"):
+        lines.append(f"  ({doc['note']})")
     lines.extend(_node_line(node) for node in doc["nodes"])
+    if doc.get("matches_not_shown"):
+        lines.append(
+            f"... {doc['matches_not_shown']} more: "
+            f"--offset {doc['offset'] + len(doc['nodes'])}"
+        )
     for rest in doc.get("not_shown", []):
-        names = ", ".join(f"{n} {fn}" for fn, n in rest["by_fn"].items())
+        names = ", ".join(f"{n} {data(fn)}" for fn, n in rest["by_fn"].items())
         raised = f"; {rest['raised']} raised" if rest["raised"] else ""
         where = rest["parent"] or doc["recording"]
         lines.append(
@@ -117,12 +158,12 @@ def _tree(doc: Doc) -> list[str]:
 
 def _exception_line(entry: Doc) -> str:
     line = (
-        f"{entry['address']} {entry['status']} {entry['type']}"
+        f"{entry['address']} {entry['status']} {data(entry['type'])}"
         f"  raised at {_place(entry['raised_at'])}"
     )
     handled = entry.get("handled_at")
     if handled:
-        line += f"  handled at {_place(handled)} in {handled.get('fn')}"
+        line += f"  handled at {_place(handled)} in {_fn(handled)}"
     where = _who(entry)
     if where:
         line += f"  {where}"
@@ -132,7 +173,7 @@ def _exception_line(entry: Doc) -> str:
 def _exceptions(doc: Doc) -> list[str]:
     where = doc["address"]
     if doc.get("scope"):
-        where += f" {doc['scope']['fn']} and the calls below it"
+        where += f" {_fn(doc['scope'])} and the calls below it"
     taken = doc.get("taken_by_interpreter", {})
     head = (
         f"{where}: {_plural(doc['total'], 'exception')} "
@@ -141,13 +182,15 @@ def _exceptions(doc: Doc) -> list[str]:
         + ")"
     )
     lines = [head]
+    if doc.get("note"):
+        lines.append(f"  ({doc['note']})")
     lines.extend(_exception_line(entry) for entry in doc["exceptions"])
     # One line per origin for what the interpreter took without a handler.
     for group in taken.get("groups", []):
         raised = group["raised_at"]
         lines.append(
-            f"{group['count']}x {group['type']} {group['ended']}, at "
-            f"{_place(raised)} in {raised.get('fn')}  [{group['addresses'][0]}]"
+            f"{group['count']}x {data(group['type'])} {group['ended']}, at "
+            f"{_place(raised)} in {_fn(raised)}  [{group['addresses'][0]}]"
         )
     if doc["not_shown"]:
         lines.append(
@@ -157,21 +200,21 @@ def _exceptions(doc: Doc) -> list[str]:
 
 
 def _exception(doc: Doc) -> list[str]:
-    lines = [f"{doc['address']} {doc['type']}: {doc['status']}"]
+    lines = [f"{doc['address']} {data(doc['type'])}: {doc['status']}"]
     raised = doc["raised_at"]
-    line = f"  raised at   {_place(raised)} in {raised.get('fn')}"
+    line = f"  raised at   {_place(raised)} in {_fn(raised)}"
     if doc.get("raised_in"):
         line += f"  [{doc['raised_in']}]"
     if raised.get("user_code") is False:
         seen = doc["seen_at"]
-        line += f"  (not your code; first seen at {_place(seen)} in {seen.get('fn')})"
+        line += f"  (not your code; first seen at {_place(seen)} in {_fn(seen)})"
     lines.append(line)
     if doc["left_calls"]:
-        chain = ", ".join(f"{c['fn']} [{c['address']}]" for c in doc["left_calls"])
+        chain = ", ".join(f"{_fn(c)} [{c['address']}]" for c in doc["left_calls"])
         lines.append(f"  left calls   {chain}")
     handled = doc.get("handled_at")
     if handled:
-        line = f"  handled at  {_place(handled)} in {handled.get('fn')}"
+        line = f"  handled at  {_place(handled)} in {_fn(handled)}"
         if doc.get("handled_in"):
             line += f"  [{doc['handled_in']}]"
         if doc["status"] == "swallowed":
@@ -200,7 +243,7 @@ def _paths(doc: Doc) -> list[str]:
     ]
     for entry in doc["functions"]:
         lines.append(
-            f"  {entry['fn']} {_place(entry)}: {_plural(entry['calls'], 'call')}, "
+            f"  {_fn(entry)} {_place(entry)}: {_plural(entry['calls'], 'call')}, "
             f"{entry['steps']} steps  [{' '.join(entry['addresses'])}]"
         )
     if doc["not_shown"]:
@@ -215,28 +258,32 @@ def _path(doc: Doc) -> list[str]:
     first = doc["offset"] + 1
     last = doc["offset"] + len(doc["steps"])
     head = (
-        f"{call['address']} {call['fn']} {_place(call)}: {doc['total']} steps, "
+        f"{call['address']} {_fn(call)} {_place(call)}: {doc['total']} steps, "
         f"showing {first}-{last}"
     )
     lines = [head]
     source = doc.get("source")
     if source and source["changed_after_recording"]:
         lines.append(
-            f"  ({source['file']} changed after the recording: the text is of now)"
+            f"  ({data(source['file'])} changed after the recording: "
+            "the text is of now)"
         )
     width = len(str(last))
     for step in doc["steps"]:
         number = str(step["step"]).rjust(width)
         if "line" in step:
-            text = step.get("text", "")
-            lines.append(f"  {number}  {step['line']:>4}  {text}".rstrip())
+            # The line of source, after a `|`: text of the program, kept on
+            # one line.
+            text = _source_text(step.get("text", ""))
+            lines.append(f"  {number}  {step['line']:>4} | {text}".rstrip())
         elif "call" in step:
             lines.append(
-                f"  {number}        call {step['fn']} [{step['call']}] {step['out']}"
+                f"  {number}        call {_fn(step)} [{step['call']}] {step['out']}"
             )
         else:
             lines.append(
-                f"  {number}        exception {step['type']} [{step['exception']}] "
+                f"  {number}        exception {data(step['type'])} "
+                f"[{step['exception']}] "
                 f"enters a handler here ({step['status']})"
             )
     if doc["not_shown_after"]:
@@ -244,6 +291,43 @@ def _path(doc: Doc) -> list[str]:
     if doc["cut_by_limit_when_recording"]:
         lines.append("  (the recording stopped keeping lines: limit reached)")
     return lines
+
+
+def _source_text(text: Any) -> str:
+    """A line of a source file: as it is, with what is not printable escaped."""
+    line = str(text).replace("\t", "    ")
+    if line.isprintable():
+        return line
+    return "".join(ch if ch.isprintable() else f"\\x{ord(ch):02x}" for ch in line)
+
+
+def size_text(size: Any) -> str:
+    if not isinstance(size, int):
+        return "?"
+    if size >= 1_000_000:
+        return f"{size / 1e6:.1f} MB"
+    if size >= 1_000:
+        return f"{size / 1e3:.1f} kB"
+    return f"{size} bytes"
+
+
+def _command(parts: Any) -> str:
+    return " ".join(data(part) for part in parts or [])
+
+
+def code_text(code: Any) -> str:
+    """`git commit 75c191a, no uncommitted changes`."""
+    if not isinstance(code, dict) or not code.get("commit"):
+        reason = code.get("not_read") if isinstance(code, dict) else None
+        return f"git commit not read ({reason or 'no reason kept'})"
+    text = f"git commit {str(code['commit'])[:10]}"
+    if code.get("dirty") is None:
+        return text + "; uncommitted changes not checked"
+    if not code["dirty"]:
+        return text + ", no uncommitted changes"
+    files = code.get("changed_files")
+    where = f" in {_plural(files, 'file')}" if isinstance(files, int) else ""
+    return text + f" with uncommitted changes{where}"
 
 
 def _plural(count: int, word: str, many: str = "") -> str:
@@ -289,11 +373,20 @@ def _show(doc: Doc) -> list[str]:
             + "; ".join(doc["incomplete"])
             + ": shown as far as it was written"
         )
+    full = bool(doc.get("full"))
+    if full:
+        lines.extend(_header_lines(doc))
     command = context.get("command")
     if command:
-        lines.append("command: " + " ".join(str(part) for part in command))
+        lines.append("command: " + _command(command))
+    if "git" in context:
+        lines.append("code: " + code_text(context["git"]))
+    if context.get("only"):
+        lines.append("recorded only: " + ", ".join(str(n) for n in context["only"]))
     processes = context.get("processes") or []
-    if len(processes) > 1:
+    if full:
+        lines.extend(_process_lines(processes))
+    elif len(processes) > 1:
         for proc in processes:
             parent = proc.get("parent_process")
             how = "forked from" if proc.get("forked") else "started by"
@@ -323,8 +416,8 @@ def _show(doc: Doc) -> list[str]:
         if len(raised) > 1:
             where += f" and {_plural(len(raised) - 1, 'other line')}"
         lines.append(
-            f"swallowed {group['count']}x {group['type']} at "
-            f"{_place(group['handled_at'])} in {group['handled_at'].get('fn')}, "
+            f"swallowed {group['count']}x {data(group['type'])} at "
+            f"{_place(group['handled_at'])} in {_fn(group['handled_at'])}, "
             f"raised at {where}  [{group['addresses'][0]}]"
         )
     if doc["swallowed_groups_not_shown"]:
@@ -333,19 +426,116 @@ def _show(doc: Doc) -> list[str]:
         )
     for exc in doc["uncaught"]:
         lines.append(
-            f"uncaught {exc['type']} raised at {_place(exc['raised_at'])}  "
+            f"uncaught {data(exc['type'])} raised at {_place(exc['raised_at'])}  "
             f"[{exc['address']}]"
         )
     if doc.get("io"):
         lines.append(f"io: {_plural(counts['io'], 'event')} ({_kinds(doc['io'])})")
-    specific = [note for note in doc["not_collected"] if not note.get("always")]
-    for note in specific[:5]:
+    # What was repeated, by the line of user code that caused it.
+    for group in doc.get("io_repeated", []):
+        lines.append(
+            f"io: {group['count']}x {io_label(group)} from {_place(group['at'])}"
+            f"  [{group['first']}]"
+        )
+    if doc.get("io_repeated_not_shown"):
+        lines.append(
+            f"... {doc['io_repeated_not_shown']} more lines of code repeated io: "
+            f"ormaos io {doc['recording']}"
+        )
+    # What was not read of the code version is in the `code:` line.
+    specific = [
+        note
+        for note in doc["not_collected"]
+        if not note.get("always") and note.get("about") != "code"
+    ]
+    for note in specific if full else specific[:5]:
         lines.append(f"not collected: {note['what']}: {note['reason']}")
-    always = len(doc["not_collected"]) - len(specific)
-    lines.append(
-        f"never recorded: values, and {max(0, always - 1)} more kinds of things "
-        "(`ormaos show --json` lists them with the reason)"
-    )
+    always = [note for note in doc["not_collected"] if note.get("always")]
+    if full:
+        for note in always:
+            lines.append(f"never recorded: {note['what']}: {note['reason']}")
+    else:
+        lines.append(
+            f"never recorded: values, and {max(0, len(always) - 1)} more kinds of "
+            "things (`ormaos show --full` lists them with the reason)"
+        )
+    return lines
+
+
+def _header_lines(doc: Doc) -> list[str]:
+    """`show --full`: the header of the recording."""
+    context = doc["context"]
+    started = context.get("started")
+    when = "?"
+    if isinstance(started, int | float):
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started))
+    run = (doc.get("headers") or {}).get("run") or {}
+    core: Doc = {}
+    if isinstance(run.get("core"), dict):
+        core = run["core"]
+    lines = [
+        f"header: format {doc.get('format')}, ormaos {core.get('ormaos', '?')}, "
+        f"mode {context.get('mode')}, started {when}, "
+        f"platform {context.get('platform')}, in {doc.get('path')}"
+    ]
+    if context.get("cwd"):
+        lines.append("working directory: " + data(context["cwd"]))
+    names = context.get("env_names")
+    if isinstance(names, list):
+        lines.append(
+            f"environment: {_plural(len(names), 'variable')}, names only: "
+            + " ".join(data(name) for name in names)
+        )
+    usage = []
+    for key, label in (("cpu_user_s", "cpu user"), ("cpu_system_s", "cpu system")):
+        if isinstance(context.get(key), int | float):
+            usage.append(f"{label} {context[key]:.2f}s")
+    if isinstance(context.get("max_rss_kb"), int):
+        usage.append(f"largest memory of a process {context['max_rss_kb']} kB")
+    if usage:
+        lines.append("the command and what it started: " + ", ".join(usage))
+    return lines
+
+
+def _process_lines(processes: list[Doc]) -> list[str]:
+    """`show --full`: every Python process, with all its header says."""
+    lines = []
+    for proc in processes:
+        parent = proc.get("parent_process")
+        how = "forked from" if proc.get("forked") else "started by"
+        origin = f"{how} process {parent}" if parent else "no recorded parent"
+        parts = [
+            f"process {proc['process']}: pid {proc.get('pid')}, "
+            f"parent pid {proc.get('ppid')}, {origin}",
+            f"Python {proc.get('python')} at {data(proc.get('executable'))}",
+            "recorded: " + ", ".join(str(c) for c in proc.get("capabilities") or []),
+            f"{_plural(proc['calls'], 'call')}, "
+            f"{_plural(proc['exceptions'], 'exception')}, "
+            f"{_plural(proc.get('threads') or 0, 'thread')}, "
+            f"{_plural(proc.get('tasks') or 0, 'task')}",
+        ]
+        took = duration_text(proc.get("duration_s"))
+        if took:
+            parts.append(f"ran {took}")
+        for key, label in (("cpu_user_s", "cpu user"), ("cpu_system_s", "cpu system")):
+            if isinstance(proc.get(key), int | float):
+                parts.append(f"{label} {proc[key]:.2f}s")
+        if isinstance(proc.get("max_rss_kb"), int):
+            parts.append(f"largest memory {proc['max_rss_kb']} kB")
+        if not proc.get("complete"):
+            written = (
+                "events not written"
+                if (proc.get("ended") or {}).get("lost")
+                else "nothing left to write"
+            )
+            parts.append(f"{proc.get('ended_text')}, {written}")
+        lines.append("; ".join(parts))
+        argv = proc.get("argv")
+        if isinstance(argv, dict) and argv:
+            shown = ", ".join(
+                f"{data(key)} {data(value)}" for key, value in argv.items()
+            )
+            lines.append(f"  started as: {shown}")
     return lines
 
 
@@ -353,29 +543,36 @@ def _cut(text: str, size: int) -> str:
     return text if len(text) <= size else text[: size - 3] + "..."
 
 
-def io_label(entry: Doc) -> str:
-    """What one I/O event did, in a few words."""
+def io_label(entry: Doc, marked: bool = True) -> str:
+    """What one I/O event did, in a few words. For a line of text the names
+    of the program go through ``data``; ``marked=False`` gives them as they
+    are, for a field of a JSON document that is itself marked."""
+
+    def name(value: Any, size: int = 0) -> str:
+        return data(value, size) if marked else _cut(str(value), size or 10**9)
+
     kind, op = entry.get("io_kind"), entry.get("op")
     if kind == "sqlite":
         if op == "connect":
-            return f"sqlite connect {entry.get('target')}"
-        return f"sqlite {_cut(str(entry.get('sql')), 72)}"
+            return f"sqlite connect {name(entry.get('target'))}"
+        return f"sqlite {name(entry.get('sql'), 72)}"
     if kind == "file":
         mode = f" ({entry['mode']})" if entry.get("mode") else ""
         tail = f" -> {entry['out']}" if entry.get("out") else ""
-        return f"file {op} {entry.get('target')}{mode}{tail}"
+        return f"file {op} {name(entry.get('target'))}{mode}{tail}"
     if kind == "subprocess":
-        return f"subprocess {op} {entry.get('target')}"
+        return f"subprocess {op} {name(entry.get('target'))}"
     if kind == "http":
         port = f":{entry['port']}" if entry.get("port") else ""
         url = f"{entry.get('scheme')}://{entry.get('host')}{port}{entry.get('target')}"
+        text = name(url)
         if entry.get("query_string"):
-            url += "?(not recorded)"
+            text += "?(not recorded)"
         if entry.get("status") is not None:
             tail = f" -> {entry['status']}"
         else:
             tail = f" -> {entry['out']}" if entry.get("out") else ""
-        return f"http {op} {url}{tail}"
+        return f"http {op} {text}{tail}"
     return f"{kind} {op}"
 
 
@@ -386,7 +583,7 @@ def _kinds(by_kind: Doc) -> str:
 def _io(doc: Doc) -> list[str]:
     where = doc["address"]
     if doc.get("scope"):
-        where += f" {doc['scope']['fn']} and the calls below it"
+        where += f" {_fn(doc['scope'])} and the calls below it"
     head = f"{where}: {_plural(doc['total'], 'io event')}"
     if doc["by_kind"]:
         head += f" ({_kinds(doc['by_kind'])})"
@@ -398,7 +595,7 @@ def _io(doc: Doc) -> list[str]:
     for group in doc["groups"]:
         at = group["at"]
         lines.append(
-            f"  {group['count']}x {io_label(group)}  at {_place(at)} in {at.get('fn')}"
+            f"  {group['count']}x {io_label(group)}  at {_place(at)} in {_fn(at)}"
             f"  [{group['first']}]"
         )
     if doc["not_shown"]:
@@ -414,7 +611,7 @@ def _io(doc: Doc) -> list[str]:
             if entry["raised"]:
                 notes.append(f"{entry['raised']} raised")
             notes.append(f"{entry['io']} io" if entry["io"] else "no io")
-            parts.append(f"{entry['calls']} {entry['fn']} ({', '.join(notes)})")
+            parts.append(f"{entry['calls']} {_fn(entry)} ({', '.join(notes)})")
         lines.append("calls directly below: " + ", ".join(parts))
     return lines
 
@@ -424,15 +621,15 @@ def _io_event(doc: Doc) -> list[str]:
     if doc["count"] > 1:
         lines.append(f"  {doc['count']} times in a row, at the same line")
     at = doc["at"]
-    line = f"  caused at   {_place(at)} in {at.get('fn')}"
+    line = f"  caused at   {_place(at)} in {_fn(at)}"
     if doc.get("call"):
         line += f"  [{doc['call']['address']}]"
     lines.append(line)
     if doc.get("inside"):
-        chain = " > ".join(f"{c['address']} {c['fn']}" for c in doc["inside"])
+        chain = " > ".join(f"{c['address']} {_fn(c)}" for c in doc["inside"])
         lines.append(f"  inside      {chain}")
     if doc.get("io_kind") == "sqlite":
-        lines.append(f"  database    {doc.get('target')}")
+        lines.append(f"  database    {data(doc.get('target'))}")
         if doc.get("op") != "connect":
             lines.append("  parameters  not recorded; literals are shown as ?")
     took = duration_text(doc.get("duration_s"))
@@ -453,7 +650,7 @@ def _in_each(count_a: int, count_b: int, a: str, b: str, word: str = "") -> str:
 def _diff_line(entry: Doc, a: str, b: str) -> str:
     """``inventory.py:76`` and, when the line moved, the line in the other."""
     line_a, line_b = entry["a"].get("line"), entry["b"].get("line")
-    place = f"{entry.get('file')}:{line_a if line_a is not None else line_b}"
+    place = f"{data(entry.get('file'))}:{line_a if line_a is not None else line_b}"
     if line_a is not None and line_b is not None and line_a != line_b:
         place += f" (line {line_b} in {b})"
     return place
@@ -475,10 +672,10 @@ def _diff_section(doc: Doc, name: str, word: str) -> str:
 
 
 def _exception_place(entry: Doc, side: str, other: str) -> str:
-    raised = f"{entry['raised_at'].get('file')}:{entry[side].get('raised_line')}"
+    raised = f"{data(entry['raised_at'].get('file'))}:{entry[side].get('raised_line')}"
     text = f"raised at {raised}"
     if entry.get("handled_at"):
-        handled = entry["handled_at"].get("file")
+        handled = data(entry["handled_at"].get("file"))
         text += f", handled at {handled}:{entry[side].get('handled_line')}"
     there = entry[other]
     if there["count"] and (
@@ -504,17 +701,20 @@ def _diff(doc: Doc) -> list[str]:
             f"{_plural(side['exceptions'], 'exception')}, "
             f"{_plural(side['io'], 'io event')}"
         )
+    code = doc.get("code")
+    if code and (code["a"].get("commit") or code["b"].get("commit")):
+        lines.append(f"code: {code['text']}")
     for item in doc["context"]:
         what = str(item["what"]).replace("_", " ")
         if isinstance(item["a"], list):
-            one = " ".join(str(part) for part in item["a"]) or "none"
-            other = " ".join(str(part) for part in item["b"]) or "none"
+            one = _words(item["a"], 60) or "none"
+            other = _words(item["b"], 60) or "none"
         else:
-            one, other = str(item["a"]), str(item["b"])
-        lines.append(f"{what}: {_cut(one, 60)} in {a}, {_cut(other, 60)} in {b}")
+            one, other = data(item["a"], 60), data(item["b"], 60)
+        lines.append(f"{what}: {one} in {a}, {other} in {b}")
     lines.append(_diff_section(doc, "calls", "place"))
     for entry in doc["calls"]["differences"]:
-        text = f"  {entry['fn']} at {_diff_line(entry, a, b)}: "
+        text = f"  {_fn(entry)} at {_diff_line(entry, a, b)}: "
         text += _in_each(entry["a"]["count"], entry["b"]["count"], a, b, " calls")
         if entry["a"]["raised"] != entry["b"]["raised"]:
             text += "; " + _in_each(
@@ -534,7 +734,7 @@ def _diff(doc: Doc) -> list[str]:
     for entry in doc["exceptions"]["differences"]:
         side, other = ("a", "b") if entry["a"]["count"] else ("b", "a")
         lines.append(
-            f"  {entry['status']} {entry['type']}, "
+            f"  {entry['status']} {data(entry['type'])}, "
             f"{_exception_place(entry, side, other)}: "
             + _in_each(entry["a"]["count"], entry["b"]["count"], a, b)
             + _addresses(entry)
@@ -542,7 +742,7 @@ def _diff(doc: Doc) -> list[str]:
     lines.append(_diff_section(doc, "io", "group"))
     for entry in doc["io"]["differences"]:
         lines.append(
-            f"  {entry['label']}  at {_diff_line(entry, a, b)} in {entry['fn']}: "
+            f"  {io_label(entry)}  at {_diff_line(entry, a, b)} in {_fn(entry)}: "
             + _in_each(entry["a"]["count"], entry["b"]["count"], a, b)
             + _addresses(entry)
         )
@@ -561,20 +761,31 @@ def _diff(doc: Doc) -> list[str]:
     return lines
 
 
+def _words(parts: list[Any], size: int) -> str:
+    """Words of the program, as many whole ones as fit in ``size``."""
+    out: list[str] = []
+    used = 0
+    for part in parts:
+        word = data(part, size)
+        if out and used + len(word) > size:
+            out.append("...")
+            break
+        out.append(word)
+        used += len(word) + 1
+    return " ".join(out)
+
+
 def _state(entry: Doc) -> str:
+    """`complete  exit 0`: the state of the recording, then how it ended."""
     if entry.get("mode") == "record" and entry.get("exit_code") is None:
-        state = "record() block"
+        ended = "record() block"
     elif entry.get("exit_code") is None:
-        state = "no exit code"
+        ended = "no exit code"
     else:
-        state = f"exit {entry['exit_code']}"
+        ended = f"exit {entry['exit_code']}"
         if entry.get("signal"):
-            state += f" (signal {entry['signal']})"
-    if entry.get("running"):
-        state += ", running"
-    elif not entry.get("complete"):
-        state += ", incomplete"
-    return state
+            ended += f" (signal {entry['signal']})"
+    return f"{entry.get('state') or '?'}  {ended}"
 
 
 def _list_line(entry: Doc) -> str:
@@ -590,11 +801,12 @@ def _list_line(entry: Doc) -> str:
     if took:
         parts.append(took)
     parts.append(counts)
-    command = " ".join(str(part) for part in entry.get("command") or [])
-    if len(command) > 60:
-        command = "..." + command[-57:]  # the end says more: the script
-    if command:
-        parts.append(command)
+    words = [data(part, 60) for part in entry.get("command") or []]
+    while len(words) > 1 and len(" ".join(words)) > 60:
+        words = words[1:]  # the end says more: the script
+        words[0] = "... " + words[0].removeprefix("... ")
+    if words:
+        parts.append(" ".join(words))
     return "  ".join(parts)
 
 
@@ -618,7 +830,9 @@ def _list(doc: Doc) -> list[str]:
 
 
 def _status(doc: Doc) -> list[str]:
-    lines = [f"ormaos {doc['ormaos']} on Python {doc['python']} ({doc['executable']})"]
+    lines = [
+        f"ormaos {doc['ormaos']} on Python {doc['python']} ({data(doc['executable'])})"
+    ]
     can = "yes" if doc["can_record"] else "no (needs Python 3.12 or newer)"
     auto = "yes" if doc["starts_in_child_processes"] else "no (ormaos.pth is not there)"
     lines.append(f"this Python can record: {can}; starts by itself under `run`: {auto}")
@@ -628,16 +842,35 @@ def _status(doc: Doc) -> list[str]:
         if now
         else "this command is not running inside a recording"
     )
+    limits = doc.get("limits") or {}
+    if limits:
+        lines.append(
+            "limits when recording, per process: "
+            + ", ".join(
+                f"{limit['limit']} {name}" for name, limit in limits["kept"].items()
+            )
+            + " ("
+            + ", ".join(limit["set_with"] for limit in limits["kept"].values())
+            + ")"
+        )
+    space = doc.get("space") or {}
+    if space:
+        text = f"space: {doc['root']} uses {size_text(space['bytes'])}"
+        if space.get("largest"):
+            big = space["largest"][0]
+            text += f"; the largest: {big['recording']}, {size_text(big['bytes'])}"
+        lines.append(text + f"; {space['limit_text']}")
     if not doc["recordings"]:
         lines.append(f"no recordings in {doc['root']}")
         return lines
     last = doc["last"]
     lines.append(
         f"{_plural(doc['recordings'], 'recording')} in {doc['root']}; "
-        f"last: {last['recording']}, {last.get('started_text') or '?'}, {_state(last)}"
+        f"last: {last['recording']}, {last.get('started_text') or '?'}, "
+        + _state(last).replace("  ", ", ")
     )
     if doc["running"]:
-        lines.append("running now: " + ", ".join(doc["running"]))
+        lines.append("in progress now: " + ", ".join(doc["running"]))
     if doc["incomplete"]:
         lines.append(
             "incomplete (no end record, not running): " + ", ".join(doc["incomplete"])
@@ -663,6 +896,37 @@ _RENDERERS = {
     "status": _status,
     "error": _error,
 }
+
+
+_ADDRESS = re.compile(r"\br\d+(?::[cei]\d+)?\b")
+
+
+def use_color(stream: Any, environ: Any) -> bool:
+    """Color only on a terminal, and never when NO_COLOR is set (to anything
+    but the empty string) or the terminal is `dumb`."""
+    if environ.get("NO_COLOR") or environ.get("TERM") == "dumb":
+        return False
+    try:
+        return bool(stream.isatty())
+    except Exception:
+        return False
+
+
+def paint(lines: list[str], prefix: str = "") -> list[str]:
+    """The lines for a terminal: the first one bold, the addresses in cyan,
+    the `next:` line dim. ``prefix`` (`ormaos: `) is dim on every line."""
+    out = []
+    for number, line in enumerate(lines):
+        body = line.removeprefix(prefix)
+        head = f"\x1b[2m{prefix}\x1b[0m" if prefix and body != line else ""
+        if body.startswith("next: "):
+            body = f"\x1b[2m{body}\x1b[0m"
+        elif number == 0:
+            body = f"\x1b[1m{body}\x1b[0m"
+        else:
+            body = _ADDRESS.sub(lambda found: f"\x1b[36m{found.group()}\x1b[0m", body)
+        out.append(head + body)
+    return out
 
 
 def render(doc: Doc) -> list[str]:

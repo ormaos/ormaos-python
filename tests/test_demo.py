@@ -289,8 +289,9 @@ def test_io_shows_that_the_orders_with_a_bad_sku_never_reach_the_inventory(
         f"calls directly below: {len(orders)} check_order ({len(bad)} raised, no io), "
         f"{good} apply_order ({6 * good} io)"
     )
-    assert f"  {good}x sqlite UPDATE stock SET on_hand = on_hand - ? WHERE sku = ?" in (
-        "\n".join(said)
+    assert (
+        f'  {good}x sqlite "UPDATE stock SET on_hand = on_hand - ? WHERE sku = ?"'
+        in ("\n".join(said))
     )
 
     # One order with a bad SKU: nothing below its check touched the database.

@@ -183,7 +183,7 @@ def test_io_of_a_call_and_of_one_event(work: Workdir) -> None:
 
     text = work.cli("io", "r1").stdout.splitlines()
     assert text[0] == "r1: 23 io events (sqlite 9, file 12, subprocess 2)"
-    assert "  3x sqlite INSERT INTO item VALUES (?, ?)  at program.py:" in text[5]
+    assert '  3x sqlite "INSERT INTO item VALUES (?, ?)"  at program.py:' in text[5]
     assert text[-1].startswith("next: ormaos io r1:i1 | ")
     one = work.cli("io", many["first"]).stdout
     assert "3 times in a row, at the same line" in one
@@ -499,7 +499,7 @@ def test_io_can_be_turned_off(work: Workdir) -> None:
     notes = ask(work, "show")["not_collected"]
     assert {
         "what": "io",
-        "reason": "I/O recording was turned off (--no-io)",
+        "reason": "I/O recording was turned off (--no-io, or --only without io)",
         "always": True,
     } in notes
 

@@ -8,6 +8,7 @@ for the next question.
 import os
 from typing import Any
 
+from ormaos._data import data
 from ormaos.recording import Record, Recording
 
 PREFIX = "ormaos: "
@@ -35,7 +36,8 @@ def display_path(file: str, cwd: str) -> str:
 
 
 def _place(where: dict[str, Any], cwd: str) -> str:
-    return f"{display_path(str(where.get('file', '?')), cwd)}:{where.get('line', '?')}"
+    file = data(display_path(str(where.get("file", "?")), cwd))
+    return f"{file}:{where.get('line', '?')}"
 
 
 def _first_line(recording: Recording) -> str:
@@ -106,7 +108,10 @@ def taken_counts(exceptions: list[Record]) -> list[str]:
     counts: dict[tuple[str, str], int] = {}
     for exc in exceptions:
         if exc.get("end") == TAKEN:
-            key = (_short_type(str(exc.get("type"))), taken_phrase(exc.get("how")))
+            key = (
+                data(_short_type(str(exc.get("type")))),
+                taken_phrase(exc.get("how")),
+            )
             counts[key] = counts.get(key, 0) + 1
     return [f"{count} {kind} {phrase}" for (kind, phrase), count in counts.items()]
 
@@ -134,7 +139,7 @@ def _swallowed_line(group: list[Record], cwd: str) -> str:
     if len(origins) > 1:
         raised += f" and {_plural(len(origins) - 1, 'other line')}"
     return (
-        f"swallowed {len(group)}x {_short_type(str(first.get('type')))} "
+        f"swallowed {len(group)}x {data(_short_type(str(first.get('type'))))} "
         f"at {_place(first.get('handled', {}), cwd)}, raised at {raised} "
         f"[{first.get('addr')}]"
     )
@@ -142,7 +147,7 @@ def _swallowed_line(group: list[Record], cwd: str) -> str:
 
 def _uncaught_line(exc: Record, cwd: str) -> str:
     return (
-        f"uncaught {_short_type(str(exc.get('type')))} "
+        f"uncaught {data(_short_type(str(exc.get('type'))))} "
         f"raised at {_place(exc.get('origin', {}), cwd)} [{exc.get('addr')}]"
     )
 

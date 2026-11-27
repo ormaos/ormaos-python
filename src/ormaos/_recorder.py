@@ -25,6 +25,8 @@ from _weakref import ref as _weakref
 from types import CodeType, FrameType, ModuleType
 from typing import Any
 
+from ormaos._capabilities import ENV, NAMES, split
+from ormaos._data import data
 from ormaos._shape import SAMPLE, shape, type_name
 
 FORMAT = "provisional-0"
@@ -366,6 +368,7 @@ class Recorder:
         scopes: list[str] | None = None,
         io: bool | None = None,
         started_by: str = "run",
+        capabilities: list[str] | None = None,
     ) -> None:
         self._dir = directory
         self._started_by = started_by
@@ -442,6 +445,23 @@ class Recorder:
             for part in only.split(os.pathsep)
             if part
         )
+        # The capabilities asked for (`ormaos run --only`): all of them when
+        # nothing was asked. Calls and exceptions that were not asked for are
+        # still followed (the I/O and the lines hang on them) and are left
+        # out when the recording is written.
+        asked = os.environ.get(ENV, "") if capabilities is None else capabilities
+        chosen, unknown = split(asked)
+        self._chosen = chosen if chosen else list(NAMES)
+        self._unknown_capabilities = len(unknown)
+        self._keep_calls = "calls" in self._chosen
+        self._keep_exc = "exceptions" in self._chosen
+        if "io" not in self._chosen:
+            self._io_on = False
+        if "path" not in self._chosen or not self._keep_calls:
+            self._scope_text, self._scopes = [], []
+        self._watches = (
+            self._keep_calls or self._keep_exc or self._io_on or bool(self._scopes)
+        )
 
     # ------------------------------------------------------------ lifecycle
 
@@ -458,6 +478,14 @@ class Recorder:
             atexit.register(self.finish)
             if hasattr(os, "register_at_fork"):
                 os.register_at_fork(after_in_child=self._after_fork)
+            if self._unknown_capabilities:
+                self._note(
+                    "the choice of capabilities",
+                    f"{self._unknown_capabilities} of the names in {ENV} are not "
+                    "capabilities and were not used",
+                )
+            if not self._watches:
+                return  # only the context was asked for: nothing is watched
             tool = next((t for t in (4, 3) if _mon.get_tool(t) is None), None)
             if tool is None:
                 self._note(
@@ -574,7 +602,11 @@ class Recorder:
         )
 
     def _capabilities(self) -> list[str]:
-        out = ["context", "calls", "exceptions"]
+        out = ["context"]
+        if self._keep_calls:
+            out.append("calls")
+        if self._keep_exc:
+            out.append("exceptions")
         if self._scopes:
             out.append("path")
         if self._io_on:
@@ -586,12 +618,21 @@ class Recorder:
 
         notes = list(_ALWAYS_NOT_COLLECTED)
         notes.extend(NOT_COLLECTED if self._io_on else NOT_COLLECTED_OFF)
+        for name, kept in (("calls", self._keep_calls), ("exceptions", self._keep_exc)):
+            if not kept:
+                notes.append(
+                    {
+                        "what": name,
+                        "reason": f"left out when recording: `{name}` was not "
+                        "among the capabilities asked for (--only)",
+                    }
+                )
         if self._scopes:
             notes.append(
                 {
                     "what": "path outside the scope",
                     "reason": "lines are recorded only inside: "
-                    + ", ".join(self._scope_text),
+                    + ", ".join(data(scope) for scope in self._scope_text),
                 }
             )
         else:
@@ -671,7 +712,9 @@ class Recorder:
                 }
             )
         try:
-            lines = [json.dumps(rec, separators=(",", ":")) for rec in self._buf]
+            lines = [
+                json.dumps(rec, separators=(",", ":")) for rec in self._kept(self._buf)
+            ]
             self._buf = []
         except Exception as err:
             lines = []
@@ -778,7 +821,29 @@ class Recorder:
         while view:
             view = view[os.write(self._fd, view) :]
 
+    def _kept(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The records without the calls and the exceptions that were not
+        asked for (`ormaos run --only`)."""
+        calls, exceptions = self._keep_calls, self._keep_exc
+        if calls and exceptions:
+            return records
+        out = []
+        for rec in records:
+            kind = rec.get("k")
+            if (kind == "call" and not calls) or (kind == "exc" and not exceptions):
+                continue
+            if kind == "checkpoint":
+                rec = {
+                    key: value
+                    for key, value in rec.items()
+                    if not (key == "calls" and not calls)
+                    and not (key == "exceptions" and not exceptions)
+                }
+            out.append(rec)
+        return out
+
     def _write(self, records: list[dict[str, Any]]) -> None:
+        records = self._kept(records)
         lines = [json.dumps(rec, separators=(",", ":")) for rec in records]
         self._write_out(("\n".join(lines) + "\n").encode("utf-8"))
 
@@ -1692,7 +1757,8 @@ class Recorder:
             return
         self._star_noted.add(place)
         self._note(
-            f"which `except*` clause matched, at {os.path.basename(filename)}:{line}",
+            "which `except*` clause matched, at "
+            f"{data(os.path.basename(filename))}:{line}",
             "the handler line of an exception handled there is the first "
             "`except*` clause of the `try`; which clauses took a part of the "
             "group is not recorded",

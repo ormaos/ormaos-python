@@ -8,7 +8,11 @@ from conftest import Workdir
 
 def notes(work: Workdir, recording: str = "last") -> list[dict[str, str]]:
     doc = json.loads(work.cli("show", recording, "--json").stdout)
-    return [note for note in doc["not_collected"] if not note.get("always")]
+    return [
+        note
+        for note in doc["not_collected"]
+        if not note.get("always") and note.get("about") != "code"
+    ]
 
 
 def test_child_pythons_that_are_not_recorded_are_counted(work: Workdir) -> None:

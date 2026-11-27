@@ -227,7 +227,7 @@ def test_path_shows_the_lines_the_calls_and_the_handled_exceptions(
 ) -> None:
     run(work, "code.py:work", "numbers")
     overview = ask(work, "path", "r1")
-    assert overview["kind"] == "paths" and overview["scope"] == [
+    assert overview["kind"] == "paths" and overview["path_scope"] == [
         "code.py:work",
         "numbers",
     ]
@@ -373,6 +373,10 @@ def test_show_text_is_the_overview_and_ends_with_next(work: Workdir) -> None:
     assert ": 1 Python process, " in lines[0]
     assert lines[1] == f"command: {sys.executable} code.py"
     assert lines[2] == (
+        "code: git commit not read (the working directory is not inside a git "
+        "repository)"
+    )
+    assert lines[3] == (
         "swallowed 4x __main__.Rejected at code.py:22 in work, "
         "raised at code.py:8  [r1:e1]"
     )

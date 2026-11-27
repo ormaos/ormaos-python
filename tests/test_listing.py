@@ -48,6 +48,7 @@ def test_list_shows_the_recordings_newest_first(work: Workdir) -> None:
     assert first["started"] <= second["started"] <= third["started"]
     assert second == {
         "recording": "r2",
+        "state": "complete",
         "started": second["started"],
         "started_text": second["started_text"],
         "mode": "run",
@@ -92,6 +93,11 @@ def test_status(work: Workdir) -> None:
         f"ormaos {__version__} on Python {version} ({sys.executable})",
         "this Python can record: yes; starts by itself under `run`: yes",
         "this command is not running inside a recording",
+        "limits when recording, per process: 200000 calls, 50000 exceptions, "
+        "200000 lines, 100000 io events (ORMAOS_MAX_CALLS, ORMAOS_MAX_EXCEPTIONS, "
+        "ORMAOS_MAX_LINES, ORMAOS_MAX_IO)",
+        "space: .ormaos uses 0 bytes; ormaos sets no limit on the folder and "
+        "deletes nothing",
         "no recordings in .ormaos",
         "next: ormaos run -- <command> | ormaos guide",
     ]
@@ -111,8 +117,26 @@ def test_status(work: Workdir) -> None:
     assert doc["running"] == [] and doc["incomplete"] == []
     assert doc["next_commands"] == ["ormaos show r2", "ormaos list"]
     lines = work.cli("status").stdout.splitlines()
-    assert lines[3].startswith("2 recordings in .ormaos; last: r2, ")
-    assert lines[3].endswith(", exit 3")
+    assert lines[5].startswith("2 recordings in .ormaos; last: r2, ")
+    assert lines[5].endswith(", complete, exit 3")
+    # The space the folder uses, with its largest recording, and the limits.
+    assert doc["space"]["bytes"] == sum(
+        file.stat().st_size for file in (work.path / ".ormaos").glob("r*/*")
+    )
+    assert doc["space"]["files"] == 4 and doc["space"]["limit_bytes"] is None
+    assert [item["recording"] for item in doc["space"]["largest"]] == ["r1", "r2"] or [
+        item["recording"] for item in doc["space"]["largest"]
+    ] == ["r2", "r1"]
+    assert lines[4].startswith("space: .ormaos uses ")
+    assert "; the largest: r" in lines[4]
+    assert lines[4].endswith("ormaos sets no limit on the folder and deletes nothing")
+    assert doc["limits"]["kept"]["calls"] == {
+        "limit": 200_000,
+        "default": 200_000,
+        "set_with": "ORMAOS_MAX_CALLS",
+    }
+    changed = work.cli("status", "--json", env={"ORMAOS_MAX_IO": "7"})
+    assert json.loads(changed.stdout)["limits"]["kept"]["io events"]["limit"] == 7
 
 
 def test_status_inside_a_recorded_run_says_so(work: Workdir) -> None:

@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from ormaos import __version__
+from ormaos._data import mark
 from ormaos.recording import ROOT, Recording, load, recording_numbers
 from ormaos.show import VERSION
 
@@ -38,8 +39,16 @@ def _entry(recording: Recording) -> dict[str, Any]:
         text = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started))
     exceptions = recording.exceptions
     dur = end.get("dur")
+    running = recording.end is None and _alive(header.get("pid"))
+    if running:
+        state = "in progress"  # no end record, and its process is alive
+    elif recording.complete:
+        state = "complete"
+    else:
+        state = "incomplete"  # see `ormaos show`: it says what is missing
     return {
         "recording": recording.name,
+        "state": state,
         "started": started,
         "started_text": text,
         "mode": header.get("mode", "run"),
@@ -48,7 +57,7 @@ def _entry(recording: Recording) -> dict[str, Any]:
         "signal": end.get("signal"),
         "duration_s": round(dur / 1e9, 6) if isinstance(dur, int) else None,
         "complete": recording.complete,
-        "running": recording.end is None and _alive(header.get("pid")),
+        "running": running,
         "processes": len(recording.processes),
         "calls": recording.n_calls,
         "exceptions": len(exceptions),
@@ -84,24 +93,80 @@ def list_document(limit: int, offset: int, root: str = ROOT) -> dict[str, Any]:
         )
     if not numbers:
         commands = ["ormaos run -- <command>"]
-    return {
-        "kind": "list",
-        "version": VERSION,
-        "root": root,
-        "total": len(numbers),
-        "limit": limit,
-        "offset": offset,
-        "not_shown": max(0, rest),
-        "recordings": entries,
-        "unreadable": unreadable,
-        "next": [entry["recording"] for entry in entries[:3]],
-        "next_commands": commands,
-    }
+    return mark(
+        {
+            "kind": "list",
+            "version": VERSION,
+            "root": root,
+            "total": len(numbers),
+            "limit": limit,
+            "offset": offset,
+            "not_shown": max(0, rest),
+            "recordings": entries,
+            "unreadable": unreadable,
+            "next": [entry["recording"] for entry in entries[:3]],
+            "next_commands": commands,
+        }
+    )
 
 
 def _pth_installed() -> bool:
     """Is ``ormaos.pth`` where this Python reads it at start?"""
     return any(os.path.isfile(os.path.join(entry, "ormaos.pth")) for entry in sys.path)
+
+
+LIMITS = (
+    ("calls", "ORMAOS_MAX_CALLS", 200_000),
+    ("exceptions", "ORMAOS_MAX_EXCEPTIONS", 50_000),
+    ("lines", "ORMAOS_MAX_LINES", 200_000),
+    ("io events", "ORMAOS_MAX_IO", 100_000),
+)
+MAX_LARGEST = 3
+
+
+def _limits() -> dict[str, Any]:
+    """What a process keeps at most, as a recording started here would have
+    it: the default, or the value of the environment variable."""
+    kept: dict[str, Any] = {}
+    for name, variable, default in LIMITS:
+        try:
+            limit = int(os.environ.get(variable, default))
+        except ValueError:
+            limit = default
+        kept[name] = {
+            "limit": limit,
+            "default": default,
+            "set_with": variable,
+        }
+    return {"per": "process", "kept": kept}
+
+
+def _space(root: str, numbers: list[int]) -> dict[str, Any]:
+    """The bytes the files of `.ormaos/` hold. Ormaos sets no limit on the
+    folder and deletes nothing from it."""
+    sizes: list[dict[str, Any]] = []
+    total = 0
+    files = 0
+    for number in numbers:
+        folder = os.path.join(root, f"r{number}")
+        size = 0
+        try:
+            for entry in os.scandir(folder):
+                if entry.is_file(follow_symlinks=False):
+                    size += entry.stat(follow_symlinks=False).st_size
+                    files += 1
+        except OSError:
+            continue
+        total += size
+        sizes.append({"recording": f"r{number}", "bytes": size})
+    sizes.sort(key=lambda item: -item["bytes"])
+    return {
+        "bytes": total,
+        "files": files,
+        "largest": sizes[:MAX_LARGEST],
+        "limit_bytes": None,
+        "limit_text": "ormaos sets no limit on the folder and deletes nothing",
+    }
 
 
 def status_document(root: str = ROOT) -> dict[str, Any]:
@@ -127,22 +192,28 @@ def status_document(root: str = ROOT) -> dict[str, Any]:
         commands = [f"ormaos show {last['recording']}", "ormaos list"]
     else:
         commands = ["ormaos run -- <command>", "ormaos guide"]
-    return {
-        "kind": "status",
-        "version": VERSION,
-        "ormaos": __version__,
-        "python": ".".join(str(n) for n in sys.version_info[:3]),
-        "executable": sys.executable,
-        "can_record": hasattr(sys, "monitoring"),
-        "starts_in_child_processes": _pth_installed(),
-        "recording_now": os.path.basename(now) if now and os.path.isdir(now) else None,
-        "root": root,
-        "recordings": len(numbers),
-        "looked_at": min(len(numbers), STATUS_LOOKS_AT),
-        "last": last,
-        "running": running,
-        "incomplete": incomplete,
-        "unreadable": unreadable,
-        "next": [last["recording"]] if last is not None else [],
-        "next_commands": commands,
-    }
+    return mark(
+        {
+            "kind": "status",
+            "version": VERSION,
+            "ormaos": __version__,
+            "python": ".".join(str(n) for n in sys.version_info[:3]),
+            "executable": sys.executable,
+            "can_record": hasattr(sys, "monitoring"),
+            "starts_in_child_processes": _pth_installed(),
+            "recording_now": os.path.basename(now)
+            if now and os.path.isdir(now)
+            else None,
+            "root": root,
+            "space": _space(root, numbers),
+            "limits": _limits(),
+            "recordings": len(numbers),
+            "looked_at": min(len(numbers), STATUS_LOOKS_AT),
+            "last": last,
+            "running": running,
+            "incomplete": incomplete,
+            "unreadable": unreadable,
+            "next": [last["recording"]] if last is not None else [],
+            "next_commands": commands,
+        }
+    )

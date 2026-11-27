@@ -15,9 +15,11 @@ from collections.abc import Sequence
 from types import FrameType
 from typing import Any
 
-from ormaos import __version__
+from ormaos import __version__, _git
+from ormaos._capabilities import ENV
 from ormaos._command import shape_command
 from ormaos.recording import FORMAT, ROOT, load, recording_numbers
+from ormaos.render import paint, use_color
 from ormaos.show import document
 from ormaos.summary import PREFIX, summarize
 
@@ -52,10 +54,17 @@ def new_recording(root: str) -> str:
 
 
 def run_header(
-    command: list[str], cwd: str, env_names: list[str], mode: str
+    command: list[str],
+    cwd: str,
+    env_names: list[str],
+    mode: str,
+    git: dict[str, Any] | None = None,
+    only: list[str] | None = None,
 ) -> dict[str, Any]:
     """The first line of ``run.jsonl``. ``mode`` is ``run`` for ``ormaos run``
-    and ``record`` for ``with ormaos.record():``."""
+    and ``record`` for ``with ormaos.record():``. ``git`` is the version of
+    the code, read before the program starts; ``only`` the capabilities that
+    were asked for, when some were."""
     return {
         "format": FORMAT,
         "kind": "run",
@@ -67,6 +76,8 @@ def run_header(
             "cwd": cwd,
             "env_names": env_names,
             "platform": sys.platform,
+            "git": git,
+            "only": only,
             "anchor": {"t": 0, "unix": time.time(), "clock": "monotonic, nanoseconds"},
         },
     }
@@ -134,10 +145,15 @@ def run(
     json_out: str | None = None,
     path: Sequence[str] = (),
     io: bool = True,
+    only: list[str] | None = None,
 ) -> int:
+    """``only``: the capabilities to record, already checked (`choose`)."""
     cwd = os.getcwd()
     env = dict(os.environ)
     env.pop("ORMAOS_DIR", None)
+    env.pop(ENV, None)
+    if only is not None:
+        env[ENV] = ",".join(only)
     if path:
         env["ORMAOS_PATH"] = ",".join(path)
     if not io:
@@ -148,7 +164,11 @@ def run(
         directory = os.path.abspath(new_recording(ROOT))
         run_file = os.path.join(directory, "run.jsonl")
         # Names, never values: see `_command`.
-        append(run_file, run_header(shape_command(command), cwd, sorted(env), "run"))
+        # The version of the code is read here, before the command starts.
+        header = run_header(
+            shape_command(command), cwd, sorted(env), "run", _git.read(cwd), only
+        )
+        append(run_file, header)
         env["ORMAOS_DIR"] = directory
     except Exception as err:
         directory = None
@@ -203,7 +223,10 @@ def run(
                 pass
             append(run_file, end)
             recording = load(directory, overview=True)
-            for line in summarize(recording, cwd):
+            lines = summarize(recording, cwd)
+            if use_color(sys.stderr, os.environ):
+                lines = paint(lines, PREFIX)
+            for line in lines:
                 print(line, file=sys.stderr)
             sys.stderr.flush()
         except Exception as err:

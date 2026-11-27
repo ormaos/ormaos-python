@@ -8,6 +8,8 @@ from collections.abc import Callable, Sequence
 from typing import Any, NoReturn
 
 from ormaos import __version__
+from ormaos._capabilities import NAMES as CAPABILITIES
+from ormaos._capabilities import choose
 
 _ADDRESS_HELP = (
     "`last` (the default), a recording such as r3, or an address inside one: "
@@ -52,11 +54,35 @@ def _not_negative(text: str) -> int:
     return value
 
 
+def _example(*commands: str) -> dict[str, Any]:
+    """The end of a verb's `--help`: one or two commands to copy."""
+    word = "example:" if len(commands) == 1 else "examples:"
+    return {
+        "epilog": word + "".join(f"\n  {command}" for command in commands),
+        "formatter_class": argparse.RawDescriptionHelpFormatter,
+    }
+
+
+# One example per verb, shown by its `--help`.
+EXAMPLES = {
+    "run": ("ormaos run -- python job.py", "ormaos run --only calls,io -- pytest"),
+    "show": ("ormaos show r3", "ormaos show last --full"),
+    "tree": ("ormaos tree r3:c42 --depth 1", "ormaos tree r3 --function check_order"),
+    "exceptions": ("ormaos exceptions r3", "ormaos exceptions r3:e5"),
+    "path": ("ormaos path r3:e5 --limit 12",),
+    "io": ("ormaos io r3:c42 --kind sqlite",),
+    "diff": ("ormaos diff r3 r4",),
+    "list": ("ormaos list --limit 5",),
+    "status": ("ormaos status --json",),
+    "guide": ("ormaos guide", "ormaos guide --agents-md --write"),
+}
+
+
 def _reader(
     commands: Any, name: str, summary: str, description: str, limit: int | None
 ) -> argparse.ArgumentParser:
     verb: argparse.ArgumentParser = commands.add_parser(
-        name, help=summary, description=description
+        name, help=summary, description=description, **_example(*EXAMPLES[name])
     )
     verb.add_argument(
         "address",
@@ -87,9 +113,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="ormaos",
         description=(
-            "Records what happened inside a Python execution and hands it "
-            "to the developer and to their coding agent."
+            "Records what happened inside a Python execution and shows it: "
+            "what ran, how often, what was raised and caught, what I/O "
+            "happened, what was not recorded. You, or your coding agent, "
+            "decide whether that is what should have happened."
         ),
+        epilog="start here:\n  ormaos guide\n  ormaos run -- python job.py",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--version",
@@ -101,13 +131,23 @@ def build_parser() -> argparse.ArgumentParser:
         "run",
         help="run a command and record the Python processes it starts",
         usage=(
-            "ormaos run [--path SCOPE] [--no-io] [--json-out FILE] "
-            "-- <command> [args...]"
+            "ormaos run [--path SCOPE] [--only CAPABILITIES] [--no-io] "
+            "[--json-out FILE] -- <command> [args...]"
         ),
         description=(
             "Runs the command unchanged, records the Python processes it "
             "starts into .ormaos/, prints a summary of at most 5 lines on "
             "stderr, and exits with the command's exit code."
+        ),
+        **_example(*EXAMPLES["run"]),
+    )
+    run.add_argument(
+        "--only",
+        metavar="CAPABILITIES",
+        help=(
+            "record only these capabilities, separated by commas, out of: "
+            + ", ".join(CAPABILITIES)
+            + " (context is always recorded; path also needs --path and calls)"
         ),
     )
     run.add_argument(
@@ -131,13 +171,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="also write the overview of the recording to FILE, as JSON",
     )
     run.add_argument("command", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
-    _reader(
+    show = _reader(
         commands,
         "show",
         "show the overview of a recording",
         "Shows the overview of a recording from .ormaos/: what ran, the counts, "
-        "the swallowed and the uncaught exceptions, and where to look next.",
+        "the swallowed and the uncaught exceptions, the I/O that was repeated "
+        "by line of code, and where to look next.",
         None,
+    )
+    show.add_argument(
+        "--full",
+        action="store_true",
+        help=(
+            "also the header, the context of every process and every "
+            "not_collected note with its reason, in full"
+        ),
     )
     tree = _reader(
         commands,
@@ -153,6 +202,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=2,
         metavar="N",
         help="how many levels below the address (default 2)",
+    )
+    tree.add_argument(
+        "--file",
+        metavar="GLOB",
+        help=(
+            "only the calls of the files that match, as a flat list: "
+            "'inventory.py', 'app/*.py' (the path as shown, or the file name)"
+        ),
+    )
+    tree.add_argument(
+        "--function",
+        metavar="NAME",
+        help=(
+            "only the calls of this function, as a flat list: check_order, "
+            "Order.total, or a glob such as 'check_*'"
+        ),
     )
     _reader(
         commands,
@@ -192,8 +257,10 @@ def build_parser() -> argparse.ArgumentParser:
             "Compares two recordings: the calls, the exceptions and the I/O "
             "that one has and the other has not, or has more of. Events are "
             "matched by where they are in the code (file, function, line) and "
-            "by order, never by address. Differences are described, not judged."
+            "by order, never by address. It says when the two ran different "
+            "versions of the code. Differences are described, not judged."
         ),
+        **_example(*EXAMPLES["diff"]),
     )
     diff.add_argument("a", help="a recording: r3, 3 or last")
     diff.add_argument("b", help="the other recording")
@@ -209,10 +276,11 @@ def build_parser() -> argparse.ArgumentParser:
         "list",
         help="list the recordings, newest first",
         description=(
-            "Lists the recordings in .ormaos/, newest first: when, how it ended, "
-            "how long, the counts, the command. A recording whose process was "
-            "killed or is still running is marked."
+            "Lists the recordings in .ormaos/, newest first: when, its state "
+            "(complete, incomplete, in progress), how it ended, how long, the "
+            "counts, the command."
         ),
+        **_example(*EXAMPLES["list"]),
     )
     listing.add_argument("--json", action="store_true", help="print JSON on stdout")
     listing.add_argument(
@@ -234,18 +302,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="what ormaos can do here, and what is in .ormaos/ now",
         description=(
             "Shows the version, whether this Python can record, whether a "
-            "recording is running now, how many recordings there are, the last "
-            "one, and the ones left incomplete."
+            "recording is running now, the limits of a recording, the space "
+            ".ormaos/ uses, how many recordings there are, the last one, and "
+            "the ones in progress or left incomplete."
         ),
+        **_example(*EXAMPLES["status"]),
     )
     status.add_argument("--json", action="store_true", help="print JSON on stdout")
     guide = commands.add_parser(
         "guide",
         help="how to use ormaos, for a coding agent (start here)",
         description=(
-            "Prints a short guide for a coding agent: when to use Ormaos, where "
-            "to start, how to follow addresses, what is not recorded."
+            "Prints the guide for a coding agent, in one call: what Ormaos "
+            "answers, how to compare two executions, the questions each kind "
+            "of program asks, what this Python can record."
         ),
+        **_example(*EXAMPLES["guide"]),
     )
     guide.add_argument("--json", action="store_true", help="print JSON on stdout")
     guide.add_argument(
@@ -308,7 +380,7 @@ def _guide(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
 def _answer(build: Callable[[], dict[str, Any]], as_json: bool) -> int:
     """Print one answer: JSON or text on stdout; an error in the same form."""
-    from ormaos.render import render
+    from ormaos.render import paint, render, use_color
     from ormaos.show import NotFound
     from ormaos.summary import PREFIX
     from ormaos.verbs import Problem, error_document
@@ -339,10 +411,16 @@ def _answer(build: Callable[[], dict[str, Any]], as_json: bool) -> int:
     if as_json:
         print(json.dumps(doc, indent=2))
     elif code:
-        for line in render(doc):
-            print(PREFIX + line, file=sys.stderr)
+        lines = [PREFIX + line for line in render(doc)]
+        if use_color(sys.stderr, os.environ):
+            lines = paint(lines, PREFIX)
+        for line in lines:
+            print(line, file=sys.stderr)
     else:
-        for line in render(doc):
+        lines = render(doc)
+        if use_color(sys.stdout, os.environ):
+            lines = paint(lines)
+        for line in lines:
             print(line)
     return code
 
@@ -364,10 +442,18 @@ def _read(args: argparse.Namespace) -> int:
                     [f"ormaos show {target.recording.name}"],
                 )
             # An overview: read line by line, no call is kept in memory.
-            return document(load(find(name), overview=True), cwd)
+            return document(load(find(name), overview=True), cwd, full=args.full)
         target = verbs.resolve(args.address)
         if args.verb == "tree":
-            return verbs.tree(target, cwd, args.limit, args.depth, args.offset or 0)
+            return verbs.tree(
+                target,
+                cwd,
+                args.limit,
+                args.depth,
+                args.offset or 0,
+                args.file,
+                args.function,
+            )
         if args.verb == "exceptions":
             return verbs.exceptions(target, cwd, args.limit, args.offset or 0)
         if args.verb == "io":
@@ -407,9 +493,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             command = command[1:]
         if not command:
             parser.error("run needs a command: ormaos run -- <command> [args...]")
+        only = None
+        if args.only is not None:
+            try:
+                only = choose(args.only, args.path, not args.no_io)
+            except ValueError as err:
+                parser.error(f"--only: {err}")
         from ormaos.runner import run
 
-        return run(command, json_out=args.json_out, path=args.path, io=not args.no_io)
+        return run(
+            command,
+            json_out=args.json_out,
+            path=args.path,
+            io=not args.no_io and (only is None or "io" in only),
+            only=only,
+        )
     if args.verb in ("show", "tree", "exceptions", "path", "io"):
         return _read(args)
     if args.verb == "diff":

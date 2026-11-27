@@ -8,13 +8,14 @@ is bounded (a limit, and how to ask for more), states facts only, carries a
 
 import os
 import re
-import shlex
 from collections import defaultdict
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import Any
 
-from ormaos.recording import ROOT, Record, Recording, load
-from ormaos.show import NotFound, find, taken_entry
+from ormaos._data import data, is_plain, mark
+from ormaos.recording import IO_FIELDS, ROOT, Record, Recording, load
+from ormaos.show import NotFound, find, io_entry, taken_entry
 from ormaos.summary import (
     TAKEN,
     display_path,
@@ -168,7 +169,7 @@ def _finish(doc: dict[str, Any], commands: list[str]) -> dict[str, Any]:
                 addresses.append(address)
     doc["next"] = addresses
     doc["next_commands"] = unique
-    return doc
+    return mark(doc)
 
 
 def _base(kind: str, target: Target) -> dict[str, Any]:
@@ -272,10 +273,105 @@ def _rest(ix: Index, parent: str, kids: list[Record], cwd: str) -> dict[str, Any
     }
 
 
-def tree(
-    target: Target, cwd: str = "", limit: int = 30, depth: int = 2, offset: int = 0
+def _matches(call: Record, cwd: str, file: str | None, function: str | None) -> bool:
+    """Is the call in a file that matches the glob, and of that function? A
+    glob is matched against the path as shown and against the file name; a
+    function against the qualified name and against its last part."""
+    if file is not None:
+        shown = display_path(str(call.get("file", "")), cwd)
+        if not (fnmatchcase(shown, file) or fnmatchcase(os.path.basename(shown), file)):
+            return False
+    if function is not None:
+        fn = str(call.get("fn"))
+        if not (
+            fnmatchcase(fn, function) or fnmatchcase(fn.rpartition(".")[2], function)
+        ):
+            return False
+    return True
+
+
+def _not_recorded(recording: Recording, capability: str) -> str | None:
+    """A sentence, when no process of the recording recorded the capability."""
+    if any(
+        capability in proc.header.get("capabilities", [])
+        for proc in recording.processes
+    ):
+        return None
+    return f"{capability} were not recorded in this recording"
+
+
+def _filtered_tree(
+    target: Target,
+    ix: Index,
+    root: Record | None,
+    cwd: str,
+    limit: int,
+    offset: int,
+    file: str | None,
+    function: str | None,
 ) -> dict[str, Any]:
-    """The calls below an address, down to ``depth``, at most ``limit``."""
+    """The calls of a file or of a function, below an address, in call order:
+    a flat list, each call with what a tree shows of it."""
+    name = target.recording.name
+    if root is None:
+        inside = target.recording.calls
+    else:
+        inside = [ix.calls[address] for address in ix.subtree(root["addr"])]
+    matched = [call for call in inside if _matches(call, cwd, file, function)]
+    page = matched[offset : offset + limit]
+    by_fn: dict[str, int] = {}
+    for call in matched:
+        by_fn[str(call.get("fn"))] = by_fn.get(str(call.get("fn")), 0) + 1
+    doc = _base("tree", target)
+    doc.update(
+        {
+            "root": root["addr"] if root is not None else None,
+            "ancestors": [_brief(call, cwd) for call in ix.ancestors(root)[-10:]]
+            if root is not None
+            else [],
+            "filter": {"file_glob": file, "function": function},
+            "looked_at": len(inside),
+            "matched": len(matched),
+            "by_fn": dict(sorted(by_fn.items(), key=lambda item: -item[1])[:5]),
+            "raised": sum(1 for call in matched if call.get("out") == "raised"),
+            "depth": 0,
+            "limit": limit,
+            "offset": offset,
+            "nodes": [_node(ix, call, cwd, 0) for call in page],
+            "not_shown": [],
+            "matches_not_shown": max(0, len(matched) - offset - len(page)),
+        }
+    )
+    note = _not_recorded(target.recording, "calls")
+    if note:
+        doc["note"] = note
+    scope = root["addr"] if root is not None else name
+    commands = [f"ormaos tree {node['address']}" for node in doc["nodes"][:2]]
+    if doc["matches_not_shown"]:
+        # The same question, further on. A filter that is not one plain word
+        # is for the reader to write again.
+        again = f"ormaos tree {scope} --offset {offset + len(page)}"
+        for option, value in (("--file", file), ("--function", function)):
+            if value is not None:
+                again += f" {option} {value if is_plain(value) else '<the same>'}"
+        commands.append(again)
+    commands.append(f"ormaos tree {scope}")
+    commands.append(f"ormaos exceptions {scope}")
+    return _finish(doc, commands)
+
+
+def tree(
+    target: Target,
+    cwd: str = "",
+    limit: int = 30,
+    depth: int = 2,
+    offset: int = 0,
+    file: str | None = None,
+    function: str | None = None,
+) -> dict[str, Any]:
+    """The calls below an address, down to ``depth``, at most ``limit``. With
+    ``file`` (a glob) or ``function``: only the calls of that file or of that
+    function, as a flat list."""
     ix = Index(target.recording)
     name = target.recording.name
     root = _call_of(target, ix)
@@ -284,6 +380,8 @@ def tree(
             f"{target.address} did not happen inside a recorded call",
             [f"ormaos tree {name}"],
         )
+    if file is not None or function is not None:
+        return _filtered_tree(target, ix, root, cwd, limit, offset, file, function)
     nodes: list[dict[str, Any]] = []
     cut: list[dict[str, Any]] = []
 
@@ -334,6 +432,9 @@ def tree(
             "not_shown": cut[::-1],
         }
     )
+    note = _not_recorded(target.recording, "calls")
+    if note:
+        doc["note"] = note
     scope = root["addr"] if root is not None else name
     for node in nodes:
         for group in node.get("handled_here", []):
@@ -475,6 +576,9 @@ def exceptions(
     ordered = sorted(listed, key=_rank)  # stable: recording order inside a rank
     page = ordered[offset : offset + limit]
     doc = _base("exceptions", target)
+    note = _not_recorded(target.recording, "exceptions")
+    if note:
+        doc["note"] = note
     doc.update(
         {
             "scope": _brief(call, cwd) if call is not None else None,
@@ -528,12 +632,17 @@ def _record_command(recording: Recording, scope: str) -> str:
 
 
 def _word(part: str) -> str:
-    return part if "<str[" in part else shlex.quote(part)
+    """A word of the recorded command, in a command to run again. A word that
+    is not plain (it has a space, a quote) is left for the reader to put back,
+    like the values."""
+    return part if is_plain(part) else f"<str[{len(part)}]>"
 
 
 def _scope_of(call: Record, cwd: str) -> str:
     file = display_path(str(call.get("file", "")), cwd)
     fn = str(call.get("fn", ""))
+    if not is_plain(file) or not is_plain(fn):
+        return "<file.py:function>"  # a name that is not one plain word
     return file if fn == "<module>" else f"{file}:{fn}"
 
 
@@ -554,7 +663,7 @@ def _paths_overview(
             for s in proc.header.get("path_scope", [])
         }
     )
-    doc["scope"] = scopes
+    doc["path_scope"] = scopes
     if not groups:
         suggestion = "<file.py:function>"
         handlers = [e for e in recording.exceptions if e.get("handled_addr")]
@@ -614,7 +723,7 @@ def path(
         if target.kind != "call":
             via = f", the call of {target.address}"
         raise Problem(
-            f"no path for {call['addr']} ({call.get('fn')}{via}): its lines were "
+            f"no path for {call['addr']} ({data(call.get('fn'))}{via}): its lines were "
             "not recorded; lines are recorded only inside a scope given when "
             "recording, so the program has to run again",
             [
@@ -695,32 +804,8 @@ def path(
 # --------------------------------------------------------------------- io
 
 IO_KINDS = ("sqlite", "file", "subprocess", "http")
-_IO_FIELDS = (
-    "target",
-    "mode",
-    "db",
-    "table",
-    "sql",
-    "argc",
-    "scheme",
-    "host",
-    "port",
-    "status",
-    "out",
-)
-
-
-def _io_entry(event: Record, cwd: str) -> dict[str, Any]:
-    entry: dict[str, Any] = {"io_kind": event.get("kind"), "op": event.get("op")}
-    for name in _IO_FIELDS:
-        if name in event:
-            entry[name] = event[name]
-    if entry["io_kind"] in ("file", "sqlite") and isinstance(entry.get("target"), str):
-        entry["target"] = display_path(entry["target"], cwd)
-    if event.get("query"):
-        entry["query_string"] = "not recorded"
-    entry["at"] = _where(event, cwd)
-    return entry
+_IO_FIELDS = IO_FIELDS
+_io_entry = io_entry
 
 
 def _by_kind(events: list[Record]) -> dict[str, int]:
