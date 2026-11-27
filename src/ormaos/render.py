@@ -5,11 +5,12 @@ for the next question. Every string that comes from the recorded program goes
 through ``data``: one plain word as it is, anything else quoted on one line.
 """
 
+import json
 import re
 import time
 from typing import Any
 
-from ormaos._data import data
+from ormaos._data import data, quote
 
 MAX_ARGS = 90
 
@@ -21,15 +22,133 @@ def shape_text(shape: Any) -> str:
     if not isinstance(shape, dict):
         return "?"
     name = data(shape.get("type", "?"))
+    if "rows" in shape or "dtype" in shape:
+        # A DataFrame or Series, an array or a tensor: `DataFrame[30x4]`,
+        # `Series[30 float64]`, `ndarray[3x4 float64]`, `Tensor[2x3 float32 cpu]`.
+        short = data(str(shape.get("type", "?")).rpartition(".")[2])
+        if "cols" in shape:
+            return f"{short}[{shape['rows']}x{shape['cols']}]"
+        if "rows" in shape:
+            return f"{short}[{shape['rows']} {data(shape.get('dtype'))}]"
+        inner = f"{_dims(shape)} {data(shape.get('dtype'))}"
+        if shape.get("device"):
+            inner += f" {data(shape['device'])}"
+        return f"{short}[{inner}]"
     if "len" not in shape:
-        return name
+        return name + _value_text(shape)
     inner = str(shape["len"])
     kinds = shape.get("items")
     if isinstance(kinds, dict) and len(kinds) == 1:
         inner += f" {data(next(iter(kinds)))}"
         if shape.get("sampled"):
             inner += f" in the first {shape['sampled']}"
-    return f"{name}[{inner}]"
+    return f"{name}[{inner}]" + _value_text(shape)
+
+
+MAX_VALUE = 60
+MAX_COLUMNS = 8
+
+
+def _value_text(shape: Any) -> str:
+    """`="ana"`: the value, in a recording made with values. Text of the
+    program: always between quotes, on one line."""
+    if not isinstance(shape, dict) or "value" not in shape:
+        return ""
+    value = shape["value"]
+    if value is None:
+        return ""  # the type says it
+    if isinstance(value, bool | int | float):
+        return f"={value}"
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return "=" + quote(text, MAX_VALUE)
+
+
+def _dims(shape: Any) -> str:
+    dims = shape.get("shape")
+    if not isinstance(dims, list) or not dims:
+        return "scalar"
+    return "x".join(str(n) for n in dims)
+
+
+_SKIPPED = {
+    "size": "over the size limit",
+    "time": "the time limit for counting was reached",
+    "device": "not on the CPU",
+    "tracing": "torch.jit was tracing",
+}
+
+
+def data_text(shape: Any, columns: int = MAX_COLUMNS) -> str:
+    """What is recorded of a DataFrame or Series, an array or a tensor, in
+    words; empty for any other shape."""
+    if not isinstance(shape, dict):
+        return ""
+    if "cols" in shape:
+        parts = []
+        listed = shape.get("columns") or []
+        for column in listed[:columns]:
+            label = (
+                data(column["name"])
+                if "name" in column
+                else f"(a label of type {data(column.get('label_type'))})"
+            )
+            part = f"{label} {data(column.get('dtype'))}"
+            if "nulls" in column:
+                part += f" {column['nulls']} null"
+            parts.append(part)
+        more = shape["cols"] - min(len(listed), columns)
+        if more > 0:
+            parts.append(f"... {_plural(more, 'more column')}")
+        text = f"{_plural(shape['rows'], 'row')} x {_plural(shape['cols'], 'column')}"
+        if parts:
+            text += ": " + ", ".join(parts)
+        if shape.get("nulls_skipped"):
+            text += f" (nulls not counted: {_SKIPPED.get(shape['nulls_skipped'], '?')})"
+        return text
+    if "rows" in shape:
+        text = f"{_plural(shape['rows'], 'row')}, {data(shape.get('dtype'))}"
+        if "name" in shape:
+            text += f", named {data(shape['name'])}"
+        if "nulls" in shape:
+            text += f", {shape['nulls']} null"
+        if shape.get("nulls_skipped"):
+            text += f" (nulls not counted: {_SKIPPED.get(shape['nulls_skipped'], '?')})"
+        return text
+    if "dtype" in shape:
+        text = f"shape {_dims(shape)}, {data(shape.get('dtype'))}"
+        if shape.get("device"):
+            text += f", {data(shape['device'])}"
+        health = shape.get("health")
+        if isinstance(health, dict):
+            text += f", nan {health.get('nan')}, inf {health.get('inf')}"
+            if health.get("min") is not None:
+                text += f", min {_number(health['min'])}, max {_number(health['max'])}"
+        elif shape.get("health_skipped"):
+            reason = _SKIPPED.get(shape["health_skipped"], "?")
+            text += f", health not computed ({reason})"
+        return text
+    return ""
+
+
+def _number(value: Any) -> str:
+    if isinstance(value, float):
+        return f"{value:.6g}"
+    return str(value)
+
+
+def _node_data(node: Doc) -> list[str]:
+    """The lines below a call for each DataFrame, array or tensor it
+    received or returned."""
+    lines = []
+    indent = "  " * node["depth"] + "      "
+    named = [(data(key), value) for key, value in node.get("args", {}).items()]
+    if node.get("out") == "returned":
+        named.append(("returned", node.get("ret")))
+    for name, value in named:
+        text = data_text(value)
+        if text:
+            lines.append(f"{indent}{name}: {text}")
+    return lines
 
 
 def duration_text(seconds: Any) -> str:
@@ -101,6 +220,8 @@ def _node_line(node: Doc) -> str:
         parts.append(took)
     if node.get("io"):
         parts.append(f"io {node['io']}")
+    if node.get("logs"):
+        parts.append(f"logs {node['logs']}")
     where = _who(node)
     if where:
         parts.append(where)
@@ -139,7 +260,9 @@ def _tree(doc: Doc) -> list[str]:
         lines.append(f"{doc['recording']}: no calls recorded")
     if doc.get("note"):
         lines.append(f"  ({doc['note']})")
-    lines.extend(_node_line(node) for node in doc["nodes"])
+    for node in doc["nodes"]:
+        lines.append(_node_line(node))
+        lines.extend(_node_data(node))
     if doc.get("matches_not_shown"):
         lines.append(
             f"... {doc['matches_not_shown']} more: "
@@ -226,7 +349,24 @@ def _exception(doc: Doc) -> list[str]:
         lines.append(f"  replaced by {doc['replaced_by']}")
     if "during" in doc:
         lines.append(f"  raised while handling {doc['during']}")
-    lines.append(f"  message     not recorded; args: {shape_text(doc.get('args'))}")
+    if "message_value" in doc:
+        value = doc["message_value"]
+        text = value if isinstance(value, str) else json.dumps(value)
+        lines.append(
+            f"  message     {quote(text)}  (recorded with --values: cut at a size "
+            "limit, likely secrets written as ***)"
+        )
+    else:
+        args = doc.get("args")
+        bare = {k: v for k, v in args.items() if k != "value"} if args else args
+        lines.append(f"  message     not recorded; args: {shape_text(bare)}")
+    logged = doc.get("logs_in_handler")
+    if logged:
+        lines.append(
+            f"  logs        {_plural(logged['count'], 'logging record')} in the "
+            f"call that handled it and below ({logged['dropped']} dropped by the "
+            f"level)  [{logged['first']}]"
+        )
     same = doc["same_type_and_handler"]
     if same["count"] > 1:
         lines.append(
@@ -442,6 +582,38 @@ def _show(doc: Doc) -> list[str]:
             f"... {doc['io_repeated_not_shown']} more lines of code repeated io: "
             f"ormaos io {doc['recording']}"
         )
+    if doc.get("logs"):
+        levels = ", ".join(f"{data(k)} {n}" for k, n in doc["logs"].items())
+        lines.append(
+            f"logs: {_plural(counts['logs'], 'logging record')} ({levels}), "
+            f"{counts.get('logs_dropped', 0)} dropped by the level"
+        )
+    if counts.get("dataframes"):
+        lines.append(
+            f"dataframes: a DataFrame or Series was an argument or a result "
+            f"{_times(counts['dataframes'])} (rows, columns, dtypes and nulls: "
+            "ormaos tree)"
+        )
+    if counts.get("tensors"):
+        line = (
+            f"tensors: an array or a tensor was an argument or a result "
+            f"{_times(counts['tensors'])}, {counts.get('tensors_nonfinite', 0)} "
+            "with NaN or inf"
+        )
+        for entry in (doc.get("tensors_nonfinite") or [])[:1]:
+            names = ", ".join(data(name) for name in entry["args"])
+            line += (
+                f": {names} of {_fn(entry)} at {_place(entry)}  [{entry['address']}]"
+            )
+        lines.append(line)
+    values = context.get("values") or {}
+    if values.get("recorded"):
+        limit = values.get("max_chars")
+        cut = f"cut at {limit} characters, " if limit else ""
+        lines.append(
+            f"values: recorded in this recording ({cut}likely secrets written "
+            "as ***): it holds data of the program"
+        )
     # What was not read of the code version is in the `code:` line.
     specific = [
         note
@@ -455,11 +627,18 @@ def _show(doc: Doc) -> list[str]:
         for note in always:
             lines.append(f"never recorded: {note['what']}: {note['reason']}")
     else:
+        first = "values"
+        if values.get("recorded") and always:
+            first = str(always[0]["what"])
         lines.append(
-            f"never recorded: values, and {max(0, len(always) - 1)} more kinds of "
+            f"never recorded: {first}, and {max(0, len(always) - 1)} more kinds of "
             "things (`ormaos show --full` lists them with the reason)"
         )
     return lines
+
+
+def _times(count: int) -> str:
+    return "once" if count == 1 else f"{count} times"
 
 
 def _header_lines(doc: Doc) -> list[str]:
@@ -638,6 +817,76 @@ def _io_event(doc: Doc) -> list[str]:
     return lines
 
 
+def log_label(entry: Doc) -> str:
+    """`INFO app.sync "kept %s"`: what one logging record is."""
+    text = f"{data(entry.get('level'))} {data(entry.get('logger'))} "
+    if entry.get("template") is not None:
+        text += quote(entry["template"], 72)
+    else:
+        text += (
+            f"(message made at run time, not recorded: "
+            f"{shape_text(entry.get('message_shape'))})"
+        )
+    if entry.get("dropped"):
+        text += "  dropped by the level"
+    return text
+
+
+def _logs(doc: Doc) -> list[str]:
+    where = doc["address"]
+    if doc.get("scope"):
+        where += f" {_fn(doc['scope'])} and the calls below it"
+    head = f"{where}: {_plural(doc['total'], 'logging record')}"
+    if doc["by_level"]:
+        levels = ", ".join(f"{data(k)} {n}" for k, n in doc["by_level"].items())
+        head += f" ({levels}), {doc['dropped']} dropped by the level"
+    asked = []
+    if doc.get("level_filter"):
+        asked.append(f"level {data(doc['level_filter'])}")
+    if doc.get("only_dropped"):
+        asked.append("dropped")
+    if asked:
+        head += ", showing only " + ", ".join(asked)
+    lines = [head]
+    if doc.get("note"):
+        lines.append(f"  ({doc['note']})")
+    for group in doc["groups"]:
+        at = group["at"]
+        lines.append(
+            f"  {group['count']}x {log_label(group)}  at {_place(at)} in {_fn(at)}"
+            f"  [{group['first']}]"
+        )
+    if doc["not_shown"]:
+        lines.append(
+            f"... {doc['not_shown']} more groups: "
+            f"--offset {doc['offset'] + doc['limit']}"
+        )
+    return lines
+
+
+def _log_record(doc: Doc) -> list[str]:
+    lines = [f"{doc['address']} {log_label(doc)}"]
+    if doc["count"] > 1:
+        lines.append(f"  {doc['count']} times in a row, at the same line")
+    at = doc["at"]
+    line = f"  asked at    {_place(at)} in {_fn(at)}"
+    if doc.get("call"):
+        line += f"  [{doc['call']['address']}]"
+    lines.append(line)
+    if doc.get("inside"):
+        chain = " > ".join(f"{c['address']} {_fn(c)}" for c in doc["inside"])
+        lines.append(f"  inside      {chain}")
+    lines.append(
+        "  outcome     dropped: the level of the logger did not let it through"
+        if doc.get("dropped")
+        else "  outcome     made: the level of the logger let it through "
+        "(filters and handlers are not recorded)"
+    )
+    extra = ", with exception information" if doc.get("exc_info") else ""
+    lines.append(f"  arguments   {doc.get('arguments', 0)}, not recorded{extra}")
+    return lines
+
+
 def _in_each(count_a: int, count_b: int, a: str, b: str, word: str = "") -> str:
     """``30 in r1, 36 in r2``; a count of zero reads ``none``."""
     if count_a == count_b:
@@ -700,6 +949,11 @@ def _diff(doc: Doc) -> list[str]:
             + f", {_plural(side['calls'], 'call')}, "
             f"{_plural(side['exceptions'], 'exception')}, "
             f"{_plural(side['io'], 'io event')}"
+            + (
+                f", {_plural(side['logs'], 'logging record')}"
+                if side.get("logs")
+                else ""
+            )
         )
     code = doc.get("code")
     if code and (code["a"].get("commit") or code["b"].get("commit")):
@@ -746,7 +1000,27 @@ def _diff(doc: Doc) -> list[str]:
             + _in_each(entry["a"]["count"], entry["b"]["count"], a, b)
             + _addresses(entry)
         )
-    more = sum(doc[name]["not_shown"] for name in ("calls", "exceptions", "io"))
+    if "logs" in doc:
+        lines.append(_diff_section(doc, "logs", "group"))
+        for entry in doc["logs"]["differences"]:
+            lines.append(
+                f"  {log_label(entry)}  at {_diff_line(entry, a, b)} in {_fn(entry)}: "
+                + _in_each(entry["a"]["count"], entry["b"]["count"], a, b)
+                + _addresses(entry)
+            )
+    if "data" in doc:
+        lines.append(_diff_section(doc, "data", "place"))
+        for entry in doc["data"]["differences"]:
+            first = entry["first_difference"]
+            lines.append(
+                f"  {data(entry['value'])} of {_fn(entry)} at "
+                f"{_diff_line(entry, a, b)}, call {first['nth']}: "
+                f"{first['a']['described']} in {a}; "
+                f"{first['b']['described']} in {b}  "
+                f"[{first['a']['address']} {first['b']['address']}]"
+            )
+    sections = ("calls", "exceptions", "io", "logs", "data")
+    more = sum(doc[name]["not_shown"] for name in sections if name in doc)
     if more:
         lines.append(f"... {more} more differences: --limit {doc['limit'] + more}")
     notes = doc["not_collected"]
@@ -891,6 +1165,8 @@ _RENDERERS = {
     "path": _path,
     "io": _io,
     "io_event": _io_event,
+    "logs": _logs,
+    "log_record": _log_record,
     "diff": _diff,
     "list": _list,
     "status": _status,
@@ -898,7 +1174,7 @@ _RENDERERS = {
 }
 
 
-_ADDRESS = re.compile(r"\br\d+(?::[cei]\d+)?\b")
+_ADDRESS = re.compile(r"\br\d+(?::[ceil]\d+)?\b")
 
 
 def use_color(stream: Any, environ: Any) -> bool:

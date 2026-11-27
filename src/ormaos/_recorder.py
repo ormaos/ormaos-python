@@ -25,7 +25,7 @@ from _weakref import ref as _weakref
 from types import CodeType, FrameType, ModuleType
 from typing import Any
 
-from ormaos._capabilities import ENV, NAMES, split
+from ormaos._capabilities import ENV, NAMES, VALUES_ENV, split
 from ormaos._data import data
 from ormaos._shape import SAMPLE, shape, type_name
 
@@ -76,6 +76,10 @@ _WATCHED: dict[str, tuple[str, str]] = {
     "send_signal": (_SUBPROCESS_FILE, "sent"),
     "_handle_exitstatus": (_SUBPROCESS_FILE, "exit"),
 }
+# The functions of `logging` through which every record goes (`_logrec`).
+_LOGGING_FILE = os.sep + os.path.join("logging", "__init__.py")
+for _name in ("debug", "info", "warning", "error", "critical", "log", "_log"):
+    _WATCHED[_name] = (_LOGGING_FILE, "log")
 _MP_POOL = os.sep + os.path.join("multiprocessing", "pool.py")
 _KERNEL_CELL = os.sep + "ipykernel_"
 # The recorder that is recording in this process, if any.
@@ -84,11 +88,22 @@ _MAX_PENDING_HANDLED = 1000
 _MAX_CLAUSES = 64
 _MAX_PLACE_NOTES = 20
 
+_VALUES_OFF = {
+    "what": "values",
+    "reason": "by design: only type, length and structure are recorded "
+    "(values are recorded only in a recording made with `ormaos run --values`)",
+}
+_VALUES_ON = {
+    "what": "values of other types, and what is past the size limit",
+    "reason": "this recording was made with --values: the arguments and "
+    "results of calls and the messages of exceptions are recorded when they "
+    "are None, bool, int, float, str or a list, tuple, set or dict of those, "
+    "cut at a size limit, with likely secrets written as ***. An object of "
+    "another type has its shape only (writing it would run code of the "
+    "program). Environment values, SQL parameters, file contents, request "
+    "bodies and the arguments of logging records are not recorded",
+}
 _ALWAYS_NOT_COLLECTED = [
-    {
-        "what": "values",
-        "reason": "by design: only type, length and structure are recorded",
-    },
     {
         "what": "calls outside user code",
         "reason": "the standard library and installed packages are not recorded",
@@ -369,6 +384,7 @@ class Recorder:
         io: bool | None = None,
         started_by: str = "run",
         capabilities: list[str] | None = None,
+        values: bool | None = None,
     ) -> None:
         self._dir = directory
         self._started_by = started_by
@@ -459,8 +475,24 @@ class Recorder:
             self._io_on = False
         if "path" not in self._chosen or not self._keep_calls:
             self._scope_text, self._scopes = [], []
+        # Logging records; DataFrames, arrays and tensors at the calls.
+        self._logs: Any = None
+        self._logs_on = "logs" in self._chosen
+        self._rich: Any = None
+        self._frames_on = "dataframes" in self._chosen and self._keep_calls
+        self._tensors_on = "tensors" in self._chosen and self._keep_calls
+        # Values: only when asked for (`ormaos run --values`), never otherwise.
+        if values is None:
+            values = os.environ.get(VALUES_ENV) == "1"
+        self._values_on = bool(values)
+        self._add_value: Any = None
+        self._values_header: Any = False
         self._watches = (
-            self._keep_calls or self._keep_exc or self._io_on or bool(self._scopes)
+            self._keep_calls
+            or self._keep_exc
+            or self._io_on
+            or self._logs_on
+            or bool(self._scopes)
         )
 
     # ------------------------------------------------------------ lifecycle
@@ -473,6 +505,11 @@ class Recorder:
                 self._old_threads = frozenset(
                     ident for ident in sys._current_frames() if ident != here
                 )
+            if self._values_on:
+                from ormaos import _values
+
+                self._add_value = _values.add_value
+                self._values_header = _values.HEADER
             self._open(forked=False)
             ACTIVE = self
             atexit.register(self.finish)
@@ -508,6 +545,14 @@ class Recorder:
 
                 self._io = IoRecorder(self)
                 mask |= self._io.start(tool)
+            if self._logs_on:
+                from ormaos._logrec import LogRecorder
+
+                self._logs = LogRecorder(self)
+            if self._frames_on or self._tensors_on:
+                from ormaos._rich import Rich
+
+                self._rich = Rich(self._frames_on, self._tensors_on, self._note)
             self._install_fault()
             _mon.set_events(tool, mask)
             self._mask = mask
@@ -525,6 +570,12 @@ class Recorder:
             setattr(self._io, "_site", _injected_fault)  # noqa: B010
         elif fault == "path":
             setattr(self, "_in_scope", _injected_fault)  # noqa: B010
+        elif fault == "logs" and self._logs is not None:
+            setattr(self._logs, "_describe", _injected_fault)  # noqa: B010
+        elif fault == "data" and self._rich is not None:
+            setattr(self._rich, "describe", _injected_fault)  # noqa: B010
+        elif fault == "values" and self._add_value is not None:
+            self._add_value = _injected_fault
         elif fault == "write":
             setattr(self, "_write_out", _injected_fault)  # noqa: B010
 
@@ -586,6 +637,7 @@ class Recorder:
                             "clock": "monotonic, nanoseconds",
                         },
                         "capabilities": self._capabilities(),
+                        "values": self._values_header,
                         "not_collected": self._always_not_collected(),
                     },
                     "python": {
@@ -611,14 +663,36 @@ class Recorder:
             out.append("path")
         if self._io_on:
             out.append("io")
+        if self._logs_on:
+            out.append("logs")
+        if self._frames_on:
+            out.append("dataframes")
+        if self._tensors_on:
+            out.append("tensors")
+        if self._values_on:
+            out.append("values")
         return out
 
     def _always_not_collected(self) -> list[dict[str, str]]:
+        from ormaos import _logrec, _rich
         from ormaos._iorec import NOT_COLLECTED, NOT_COLLECTED_OFF
 
-        notes = list(_ALWAYS_NOT_COLLECTED)
+        notes = [_VALUES_ON if self._values_on else _VALUES_OFF]
+        notes.extend(_ALWAYS_NOT_COLLECTED)
         notes.extend(NOT_COLLECTED if self._io_on else NOT_COLLECTED_OFF)
-        for name, kept in (("calls", self._keep_calls), ("exceptions", self._keep_exc)):
+        notes.extend(
+            _logrec.NOT_COLLECTED if self._logs_on else _logrec.NOT_COLLECTED_OFF
+        )
+        if self._frames_on:
+            notes.extend(_rich.NOT_COLLECTED_FRAMES)
+        if self._tensors_on:
+            notes.extend(_rich.NOT_COLLECTED_TENSORS)
+        for name, kept in (
+            ("calls", self._keep_calls),
+            ("exceptions", self._keep_exc),
+            ("dataframes", self._frames_on),
+            ("tensors", self._tensors_on),
+        ):
             if not kept:
                 notes.append(
                     {
@@ -660,6 +734,10 @@ class Recorder:
             self._owner = 0
             if self._io is not None:
                 self._io.reset()
+            if self._logs is not None:
+                self._logs.reset()
+            if self._rich is not None:
+                self._rich.reset()
             self._nexc = 0
             self._tasks = {}
             self._task_refs = {}
@@ -768,6 +846,8 @@ class Recorder:
     def _finish_records(self) -> None:
         if self._io is not None:
             self._io.finish()
+        if self._logs is not None:
+            self._logs.finish()
         for flight in list(self._handled.values()):
             self._finish_handled(flight)
         self._handled = {}
@@ -803,8 +883,16 @@ class Recorder:
             "exceptions": self._nexc,
             "lines": self._nlines,
             "io": self._io.count() if self._io is not None else 0,
+            "logs": self._logs.count() if self._logs is not None else 0,
             "stopped_early": self._dead,
         }
+        rich = self._rich
+        if rich is not None:
+            # How many times a DataFrame or Series, an array or a tensor was
+            # an argument or a result, and how many of those had NaN or inf.
+            end["dataframes"] = rich.n_frames
+            end["tensors"] = rich.n_tensors
+            end["tensors_nonfinite"] = rich.n_nonfinite
         try:
             import resource
 
@@ -1190,11 +1278,18 @@ class Recorder:
             return {}
         local = frame.f_locals
         out = {}
+        rich = self._rich
+        add_value = self._add_value
         for name in code.co_varnames[:count]:
             if name in local:
                 found = out[name] = shape(local[name])
-                if "sampled" in found and not self._sampling_noted:
+                if "len" not in found:
+                    if rich is not None:
+                        rich.describe(local[name], found)
+                elif "sampled" in found and not self._sampling_noted:
                     self._note_sampling()
+                if add_value is not None:
+                    add_value(found, local[name], name)
         if _LOCALS_ARE_A_COPY:
             # Python 3.12 keeps this dict on the frame, and with it every
             # argument, until the frame ends: emptied, so that an argument is
@@ -1250,16 +1345,25 @@ class Recorder:
         rec["out"] = out
         if out == "returned":
             found = rec["ret"] = shape(ret)
-            if "sampled" in found and not self._sampling_noted:
+            if "len" not in found:
+                if self._rich is not None:
+                    self._rich.describe(ret, found)
+            elif "sampled" in found and not self._sampling_noted:
                 self._note_sampling()
+            if self._add_value is not None:
+                # Named by the function that returns it.
+                self._add_value(found, ret, code.co_name)
         # A call with no call of the user's code above it has ended (a thread
         # function, a request handler), or a task of a multiprocessing worker:
         # written right away, because such a process is often ended with a
         # signal.
         parent = rec["parent"]
         root = parent is None or parent == self._base
-        if root and self._io is not None:
-            self._io.release()  # the I/O event this thread was still counting
+        if root:
+            if self._io is not None:
+                self._io.release()  # the I/O event this thread was still counting
+            if self._logs is not None:
+                self._logs.release()
         self._emit(rec, root)
 
     # ---------------------------------------------------------------- calls
@@ -1275,6 +1379,11 @@ class Recorder:
                     return None
                 watched = _WATCHED.get(code.co_name)
                 if watched is not None and code.co_filename.endswith(watched[0]):
+                    if watched[1] == "log":
+                        logs = self._logs
+                        if logs is not None and logs.started(code, sys._getframe(1)):
+                            return None
+                        return _DISABLE
                     if watched[1] == "bootstrap":
                         # A multiprocessing child starts its work here. What
                         # it runs from now on has this call above it, or none.
@@ -1336,6 +1445,13 @@ class Recorder:
                     return None
                 watched = _WATCHED.get(code.co_name)
                 if watched is not None and code.co_filename.endswith(watched[0]):
+                    if watched[1] == "log":
+                        logs = self._logs
+                        if logs is None:
+                            return _DISABLE
+                        if logs.open:
+                            logs.ended(id(sys._getframe(1)))
+                        return None
                     if watched[1] == "bootstrap":
                         self.finish()  # a multiprocessing child is about to exit
                     elif watched[1] == "exit":
@@ -1373,8 +1489,11 @@ class Recorder:
                 if self._watching:
                     self._unwatch(id(sys._getframe(1)))
                 self._close(code, "raised", None)
-            elif self._io is not None and code in self._io.watched:
-                self._io.unwound(code, sys._getframe(1))
+            else:
+                if self._io is not None and code in self._io.watched:
+                    self._io.unwound(code, sys._getframe(1))
+                if self._logs is not None and self._logs.open:
+                    self._logs.ended(id(sys._getframe(1)))
         except Exception as err:
             self._fail(err)
 
@@ -1593,6 +1712,8 @@ class Recorder:
                 "call": self._top(state.stack),
             },
         }
+        if self._add_value is not None:
+            self._add_value(rec["args"], _get_args(exc))
         task = self._task()
         if task is not None:
             rec["task"] = task

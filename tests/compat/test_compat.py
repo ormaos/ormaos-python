@@ -226,11 +226,80 @@ def test_pandas(case: Path) -> None:
     assert (case / "out.csv").read_text() == (case / "plain.csv").read_text()
     doc = check(found, case)
     # pandas calls `to_number` from inside `Series.apply`: recorded below `main`.
-    assert functions(case) == ["<module>", "main", *["to_number"] * 3]
+    assert functions(case) == ["<module>", "main", *["to_number"] * 3, "summarize"]
+    # The frame `summarize` received and the one it returned; no cell of them.
+    tree = ask(case, "tree", "last", "--depth", "5")
+    (summarize,) = [node for node in tree["nodes"] if node["fn"] == "summarize"]
+    frame = summarize["args"]["frame"]
+    assert (frame["type"], frame["rows"], frame["cols"]) == ("pandas.DataFrame", 3, 2)
+    assert [(c["name"], c["nulls"]) for c in frame["columns"]] == [
+        ("sku", 0),
+        ("amount", 0),
+    ]
+    assert frame["columns"][1]["dtype"] == "float64"
+    assert (summarize["ret"]["rows"], summarize["ret"]["cols"]) == (2, 2)
+    assert doc["counts"]["dataframes"] == 2
     assert swallowed(doc) == [("ValueError", 1, "pandas_job.py", "to_number")]
     io = ask(case, "io", "last", "--kind", "file")
     targets = {(group["op"], group.get("target")) for group in io["groups"]}
     assert ("open", "in.csv") in targets and ("open", "out.csv") in targets
+
+
+def test_numpy(case: Path) -> None:
+    found = row("numpy")
+    command = [sys.executable, "numpy_job.py"]
+    plain = run(case, command)
+    result = recorded(case, command)
+
+    assert result.returncode == plain.returncode == 0
+    assert result.stdout == plain.stdout == "(3, 2) 3\n"
+    assert result.program_stderr == plain.stderr
+    doc = check(found, case)
+    assert functions(case) == ["<module>", "main", "normalize"]
+    tree = ask(case, "tree", "last", "--depth", "5")
+    normalize = tree["nodes"][2]
+    assert normalize["args"]["matrix"] == {
+        "type": "numpy.ndarray",
+        "shape": [3, 2],
+        "dtype": "float64",
+        "health": {"nan": 0, "inf": 0, "min": 1.0, "max": 5.0},
+    }
+    # 0 / 0 in the column with no spread: three NaN in what came back.
+    assert normalize["ret"]["health"]["nan"] == 3 and normalize["ret"]["nonfinite"]
+    assert doc["counts"]["tensors"] == 2 and doc["counts"]["tensors_nonfinite"] == 1
+    (first,) = doc["tensors_nonfinite"]
+    assert (first["fn"], first["args"]) == ("normalize", ["return"])
+
+
+def test_torch(case: Path) -> None:
+    found = row("torch (CPU)")
+    command = [sys.executable, "torch_train.py"]
+    plain = run(case, command)
+    result = recorded(case, command)
+
+    assert result.returncode == plain.returncode == 0
+    assert result.stdout == plain.stdout
+    finite = json.loads(result.stdout.lower())
+    assert finite[0] is True and finite[-1] is False and len(finite) == 12
+    assert result.program_stderr == plain.stderr
+    doc = check(found, case)
+    assert functions(case) == ["<module>", "main", *["step"] * 12]
+    tree = ask(case, "tree", "last", "--depth", "5")
+    steps = [node for node in tree["nodes"] if node["fn"] == "step"]
+    batch = steps[0]["args"]["batch"]
+    assert (batch["type"], batch["shape"]) == ("torch.Tensor", [8, 4])
+    assert (batch["dtype"], batch["device"]) == ("float32", "cpu")
+    assert batch["health"]["nan"] == batch["health"]["inf"] == 0
+    # The model is not a tensor: its type only.
+    assert "health" not in steps[0]["args"]["model"]
+    # The loss of each step, finite or not, as the program printed it.
+    losses = [step["ret"] for step in steps]
+    assert [not loss.get("nonfinite", False) for loss in losses] == finite
+    assert losses[-1]["health"]["nan"] == 1
+    # `show` names the first step whose loss is not finite.
+    first = doc["tensors_nonfinite"][0]
+    assert first["address"] == steps[finite.index(False)]["address"]
+    assert first["args"] == ["return"]
 
 
 def test_record_in_a_script(case: Path) -> None:

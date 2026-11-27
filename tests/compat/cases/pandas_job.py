@@ -12,10 +12,14 @@ def to_number(text):
         return 0.0  # a bad amount counts as zero
 
 
+def summarize(frame):
+    return frame.groupby("sku", as_index=False)["amount"].sum()
+
+
 def main(source, target):
     frame = pd.read_csv(source, dtype=str)
     frame["amount"] = frame["amount"].apply(to_number)
-    totals = frame.groupby("sku", as_index=False)["amount"].sum()
+    totals = summarize(frame)
     totals.to_csv(target, index=False)
     print(totals.to_string(index=False))
 

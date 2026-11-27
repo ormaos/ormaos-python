@@ -120,6 +120,7 @@ LIMITS = (
     ("exceptions", "ORMAOS_MAX_EXCEPTIONS", 50_000),
     ("lines", "ORMAOS_MAX_LINES", 200_000),
     ("io events", "ORMAOS_MAX_IO", 100_000),
+    ("logging records", "ORMAOS_MAX_LOGS", 50_000),
 )
 MAX_LARGEST = 3
 

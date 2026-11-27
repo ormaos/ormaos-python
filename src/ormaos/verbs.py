@@ -1,4 +1,5 @@
-"""The verbs that go inside a recording: ``tree``, ``exceptions``, ``path``.
+"""The verbs that go inside a recording: ``tree``, ``exceptions``, ``path``,
+``io`` and ``logs``.
 
 Each function takes an address and returns one JSON document. Every document
 is bounded (a limit, and how to ask for more), states facts only, carries a
@@ -29,9 +30,9 @@ MAX_NEXT = 5
 MAX_THROUGH = 20
 MAX_TAKEN_ADDRESSES = 1000
 
-_ITEM = re.compile(r"([cei])(\d+)")
-_KINDS = {"c": "call", "e": "exception", "i": "io"}
-_ADDRESS = re.compile(r"r\d+(?::[cei]\d+)?")
+_ITEM = re.compile(r"([ceil])(\d+)")
+_KINDS = {"c": "call", "e": "exception", "i": "io", "l": "log"}
+_ADDRESS = re.compile(r"r\d+(?::[ceil]\d+)?")
 
 
 class Problem(Exception):
@@ -45,7 +46,7 @@ class Problem(Exception):
 @dataclass
 class Target:
     recording: Recording
-    kind: str  # "recording", "call", "exception" or "io"
+    kind: str  # "recording", "call", "exception", "io" or "log"
     record: Record
     address: str
 
@@ -78,6 +79,11 @@ class Index:
         for event in recording.io:
             if event.get("call_addr"):
                 self.io_in[event["call_addr"]].append(event)
+        self.logs: dict[str, Record] = {rec["addr"]: rec for rec in recording.logs}
+        self.logs_in: dict[str, list[Record]] = defaultdict(list)
+        for rec in recording.logs:
+            if rec.get("call_addr"):
+                self.logs_in[rec["call_addr"]].append(rec)
 
     def subtree(self, address: str) -> list[str]:
         """The call and every call below it, in call order."""
@@ -97,6 +103,14 @@ class Index:
             for event in self.io_in.get(address, [])
         )
 
+    def log_count(self, addresses: list[str]) -> int:
+        """How many logging records were asked for directly in these calls."""
+        return sum(
+            int(rec.get("n", 1))
+            for address in addresses
+            for rec in self.logs_in.get(address, [])
+        )
+
     def ancestors(self, call: Record) -> list[Record]:
         """From the top of the tree down to the parent of ``call``."""
         out: list[Record] = []
@@ -108,7 +122,7 @@ class Index:
 
 
 def resolve(ref: str, root: str = ROOT) -> Target:
-    """``last``, ``r3``, ``3``, ``r3:c42``, ``r3:e5`` or ``r3:i7``."""
+    """``last``, ``r3``, ``3``, ``r3:c42``, ``r3:e5``, ``r3:i7`` or ``r3:l2``."""
     name, _, item = ref.partition(":")
     recording = load(find(name, root))
     if not item:
@@ -118,7 +132,7 @@ def resolve(ref: str, root: str = ROOT) -> Target:
         raise Problem(
             f"{ref!r} is not an address: use a recording (last, {recording.name}) "
             f"or {recording.name}:c<N> (call), {recording.name}:e<N> (exception), "
-            f"{recording.name}:i<N> (io)",
+            f"{recording.name}:i<N> (io), {recording.name}:l<N> (logging record)",
             [f"ormaos show {recording.name}"],
         )
     kind = _KINDS[match.group(1)]
@@ -127,6 +141,7 @@ def resolve(ref: str, root: str = ROOT) -> Target:
         "call": recording.calls,
         "exception": recording.exceptions,
         "io": recording.io,
+        "log": recording.logs,
     }[kind]
     for record in records:
         if record["addr"] == address:
@@ -194,7 +209,7 @@ def _call_of(target: Target, ix: Index) -> Record | None:
     if target.kind == "exception":
         addr = target.record.get("handled_addr") or target.record.get("call_addr")
         return ix.calls.get(addr or "")
-    if target.kind == "io":
+    if target.kind in ("io", "log"):
         return ix.calls.get(target.record.get("call_addr") or "")
     return None
 
@@ -249,9 +264,13 @@ def _node(ix: Index, call: Record, cwd: str, depth: int) -> dict[str, Any]:
         ]
     if "path" in call:
         node["path_steps"] = len(call["path"])
-    events = ix.io_count(ix.subtree(addr))
+    below = ix.subtree(addr)
+    events = ix.io_count(below)
     if events:
         node["io"] = events
+    records = ix.log_count(below)
+    if records:
+        node["logs"] = records
     return node
 
 
@@ -507,7 +526,23 @@ def _exception_detail(target: Target, ix: Index, cwd: str) -> dict[str, Any]:
     doc = _base("exception", target)
     doc.update(_exception_entry(exc, cwd))
     doc["args"] = exc.get("args")
-    doc["message"] = "not recorded (values are never recorded)"
+    args = exc.get("args")
+    if isinstance(args, dict) and "value" in args:
+        # A recording made with values: the message as it was written.
+        value = args["value"]
+        doc["message"] = (
+            "recorded: this recording was made with --values (cut at a size "
+            "limit, likely secrets written as ***)"
+        )
+        one = isinstance(value, list) and len(value) == 1
+        doc["message_value"] = value[0] if one else value
+    elif target.recording.values:
+        doc["message"] = (
+            "not recorded (the arguments of the exception are of a type that "
+            "is not written)"
+        )
+    else:
+        doc["message"] = "not recorded (values are never recorded)"
     doc["seen_at"] = _where(exc.get("at", {}), cwd)
     doc["t_s"] = _seconds(exc.get("t"))
     through: list[dict[str, Any]] = []
@@ -532,7 +567,19 @@ def _exception_detail(target: Target, ix: Index, cwd: str) -> dict[str, Any]:
         if "path" in handler:
             commands.append(f"ormaos path {exc['addr']}")
         commands.append(f"ormaos tree {handled_in}")
-        if ix.io_count(ix.subtree(handled_in)):
+        below = ix.subtree(handled_in)
+        logged = [rec for address in below for rec in ix.logs_in.get(address, [])]
+        if logged:
+            # What the call that handled it, and the calls below it, logged.
+            doc["logs_in_handler"] = {
+                "count": sum(int(rec.get("n", 1)) for rec in logged),
+                "dropped": sum(
+                    int(rec.get("n", 1)) for rec in logged if rec.get("dropped")
+                ),
+                "first": logged[0]["addr"],
+            }
+            commands.append(f"ormaos logs {handled_in}")
+        if ix.io_count(below):
             commands.append(f"ormaos io {handled_in}")
     if through:
         commands.append(f"ormaos tree {through[0]['address']}")
@@ -930,6 +977,154 @@ def io(
     return _finish(doc, commands)
 
 
+# ------------------------------------------------------------------- logs
+
+
+def log_entry(rec: Record, cwd: str) -> dict[str, Any]:
+    """One logging record, or the first of a group, as the documents show it."""
+    entry: dict[str, Any] = {
+        "level": rec.get("levelname"),
+        "level_number": rec.get("level"),
+        "logger": rec.get("logger"),
+        "template": rec.get("template"),
+    }
+    if "template" not in rec:
+        # The message was made at run time: a value. Its shape only.
+        entry["message_shape"] = rec.get("message")
+    entry["arguments"] = rec.get("argc", 0)
+    entry["dropped"] = bool(rec.get("dropped"))
+    if rec.get("exc_info"):
+        entry["exc_info"] = True
+    entry["at"] = _where(rec, cwd)
+    return entry
+
+
+def log_key(rec: Record) -> tuple[Any, ...]:
+    """What makes two logging records the same thing logged."""
+    message = rec.get("message")
+    return (
+        rec.get("levelname"),
+        rec.get("logger"),
+        rec.get("template"),
+        message.get("type") if isinstance(message, dict) else None,
+        bool(rec.get("dropped")),
+        rec.get("file"),
+        rec.get("line"),
+    )
+
+
+def _by_level(records: list[Record]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for rec in sorted(records, key=lambda rec: -(rec.get("level") or 0)):
+        level = str(rec.get("levelname"))
+        counts[level] = counts.get(level, 0) + int(rec.get("n", 1))
+    return counts
+
+
+def _log_detail(target: Target, ix: Index, cwd: str) -> dict[str, Any]:
+    rec = target.record
+    doc = _base("log_record", target)
+    doc.update(log_entry(rec, cwd))
+    doc["count"] = int(rec.get("n", 1))
+    doc["t_s"] = _seconds(rec.get("t"))
+    doc["thread"] = rec.get("thread")
+    doc["process"] = rec.get("process")
+    if "task" in rec:
+        doc["task"] = rec["task"]
+    call = ix.calls.get(rec.get("call_addr") or "")
+    doc["call"] = _brief(call, cwd) if call is not None else None
+    doc["inside"] = (
+        [_brief(c, cwd) for c in ix.ancestors(call)[-10:]] if call is not None else []
+    )
+    commands = []
+    if call is not None:
+        commands = [f"ormaos logs {call['addr']}", f"ormaos tree {call['addr']}"]
+    commands.append(f"ormaos logs {target.recording.name}")
+    return _finish(doc, commands)
+
+
+def logs(
+    target: Target,
+    cwd: str = "",
+    limit: int = 20,
+    offset: int = 0,
+    level: str | None = None,
+    dropped: bool = False,
+) -> dict[str, Any]:
+    """The logging records of a recording, or of a call and the calls below
+    it, grouped by what was logged and by the line of user code that asked
+    for it: the ones the level dropped too. Or one record."""
+    ix = Index(target.recording)
+    if target.kind == "log":
+        return _log_detail(target, ix, cwd)
+    name = target.recording.name
+    records = target.recording.logs
+    call = _call_of(target, ix)
+    if target.kind != "recording":
+        if call is None:
+            raise Problem(
+                f"{target.address} did not happen inside a recorded call",
+                [f"ormaos logs {name}"],
+            )
+        inside = set(ix.subtree(call["addr"]))
+        records = [rec for rec in records if rec.get("call_addr") in inside]
+    by_level = _by_level(records)
+    total = sum(by_level.values())
+    total_dropped = sum(int(rec.get("n", 1)) for rec in records if rec.get("dropped"))
+    if level is not None:
+        wanted = level.upper()
+        records = [r for r in records if str(r.get("levelname")).upper() == wanted]
+    if dropped:
+        records = [rec for rec in records if rec.get("dropped")]
+    groups: dict[Any, list[Record]] = {}
+    for rec in records:
+        groups.setdefault(log_key(rec), []).append(rec)
+    listed = list(groups.values())
+    page = listed[offset : offset + limit]
+    doc = _base("logs", target)
+    doc.update(
+        {
+            "scope": _brief(call, cwd) if call is not None else None,
+            "level_filter": level,
+            "only_dropped": dropped,
+            "total": total,
+            "dropped": total_dropped,
+            "by_level": by_level,
+            "limit": limit,
+            "offset": offset,
+            "groups": [
+                {
+                    **log_entry(group[0], cwd),
+                    "count": sum(int(rec.get("n", 1)) for rec in group),
+                    "calls": len({rec.get("call_addr") for rec in group}),
+                    "first": group[0]["addr"],
+                }
+                for group in page
+            ],
+            "not_shown": max(0, len(listed) - offset - len(page)),
+        }
+    )
+    if not target.recording.has("logs"):
+        doc["note"] = "logging records were not recorded in this recording"
+    commands = [f"ormaos logs {group['first']}" for group in doc["groups"][:2]]
+    if doc["not_shown"]:
+        more = f"ormaos logs {target.address} --offset {offset + len(page)}"
+        if level is not None and is_plain(level):
+            more += f" --level {level}"
+        commands.append(more + (" --dropped" if dropped else ""))
+    if call is not None:
+        commands.append(f"ormaos tree {call['addr']}")
+        if call.get("parent_addr"):
+            commands.append(f"ormaos logs {call['parent_addr']}")
+    else:
+        callers = list(
+            dict.fromkeys(r.get("call_addr") for r in records if r.get("call_addr"))
+        )
+        commands.extend(f"ormaos tree {address}" for address in callers[:1])
+        commands.append(f"ormaos exceptions {name}")
+    return _finish(doc, commands)
+
+
 __all__ = [
     "IO_KINDS",
     "VERSION",
@@ -940,6 +1135,9 @@ __all__ = [
     "error_document",
     "exceptions",
     "io",
+    "log_entry",
+    "log_key",
+    "logs",
     "path",
     "resolve",
     "tree",

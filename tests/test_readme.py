@@ -39,6 +39,7 @@ FIX = ('sku=row["sku"],', 'sku=row["sku"].strip().upper(),')
 # The example blocks, by the recordings that must exist when each one is run.
 AFTER_R1 = [
     ".venv/bin/ormaos exceptions r1:e1",
+    "ormaos logs r1:e1",
     "ormaos list",
     "ormaos tree r1:c130 --depth 1 --limit 4",
     "ormaos io r1:e1",

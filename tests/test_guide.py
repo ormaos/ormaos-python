@@ -6,11 +6,12 @@ import sys
 from pathlib import Path
 
 from conftest import Workdir
+from ormaos._capabilities import NAMES
 from ormaos.cli import build_parser
 from ormaos.guide import GUIDE, MARK, SNIPPET, capabilities, guide_text
 
 SKILL = Path(__file__).resolve().parent.parent / "skills" / "ormaos" / "SKILL.md"
-READERS = ("show", "exceptions", "tree", "io", "path")
+READERS = ("show", "exceptions", "tree", "io", "logs", "path")
 
 
 def verbs() -> set[str]:
@@ -68,7 +69,7 @@ def test_the_guide_is_read_in_one_call_and_has_its_parts_in_order(
     assert result.returncode == 0 and result.stderr == ""
     assert result.stdout == guide_text() and result.stdout.startswith(GUIDE)
     lines = result.stdout.splitlines()
-    assert len(lines) <= 110 and max(len(line) for line in lines) <= 80
+    assert len(lines) <= 130 and max(len(line) for line in lines) <= 80
     # It starts with what Ormaos answers; then comparing; then the kinds of
     # program; it ends with what this Python can record.
     assert [line for line in lines if line in PARTS] == PARTS
@@ -109,22 +110,27 @@ def test_the_guide_describes_and_never_judges() -> None:
 def test_the_guide_ends_with_what_this_python_can_record(work: Workdir) -> None:
     found = capabilities()
     assert found["can_record"] is True
-    assert found["capabilities"] == ["context", "calls", "exceptions", "path", "io"]
+    assert found["capabilities"] == list(NAMES)
     assert found["python"] == ".".join(str(n) for n in sys.version_info[:3])
     tail = work.cli("guide").stdout.split("WHAT THIS PYTHON CAN RECORD\n")[1]
     lines = tail.splitlines()
-    assert lines[0] == f"Python {found['python']}: all five capabilities."
-    assert [line.split()[0] for line in lines[1:6]] == found["capabilities"]
-    assert lines[6].startswith("  HTTP is seen through: http.client, urllib")
+    assert lines[0] == f"Python {found['python']}: all 8 capabilities."
+    assert [line.split()[0] for line in lines[1:9]] == found["capabilities"]
+    assert lines[9].startswith("  HTTP is seen through: http.client, urllib")
     for client in ("requests", "httpx"):
         # Said as it is here; the module is looked for, never imported.
         there = found["http_clients"][client]
-        assert (client in lines[6].split(" (not installed here")[0]) == there
-    assert lines[7] == "Record only some: ormaos run --only calls,io -- <command>"
-    assert lines[8].endswith("of `ormaos run`: yes")
+        assert (client in lines[9].split(" (not installed here")[0]) == there
+    assert lines[10].endswith("imports pandas, numpy or torch")
+    for library, there in found["data_libraries"].items():
+        assert (library in lines[11]) == there
+    assert lines[12] == "Record only some: ormaos run --only calls,io -- <command>"
+    assert lines[13] == "Values: only with `ormaos run --values -- <command>`"
+    assert lines[14].endswith("of `ormaos run`: yes")
     check = (
         "import sys, ormaos.guide as g; g.guide_text(); "
-        "print('requests' in sys.modules or 'httpx' in sys.modules)"
+        "names = ('requests', 'httpx', 'pandas', 'numpy', 'torch'); "
+        "print(any(m in sys.modules for m in names))"
     )
     assert work.plain(sys.executable, "-c", check).stdout == "False\n"
 
@@ -220,5 +226,5 @@ def test_the_skill_file_has_the_standard_header() -> None:
     assert body.lstrip().startswith("# Ormaos")
     for verb in ("run", "guide", "diff", *READERS):
         assert f"ormaos {verb}" in body
-    for address in ("last", "r3:c42", "r3:e5", "r3:i7"):
+    for address in ("last", "r3:c42", "r3:e5", "r3:i7", "r3:l2"):
         assert address in body and address in GUIDE

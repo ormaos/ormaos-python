@@ -2,11 +2,11 @@
 
 Ormaos records and shows what actually happened inside your Python execution — the runtime context for your agent and for you.
 
-You put `ormaos run --` in front of a command. The program runs unchanged, and a recording of what it did is saved next to it: the calls of your code, every exception (also the ones that were caught and never seen), the I/O, and what could not be recorded. A small command line reads the recording, one short answer at a time.
+You put `ormaos run --` in front of a command. The program runs unchanged, and a recording of what it did is saved next to it: the calls of your code, every exception (also the ones that were caught and never seen), the I/O, the logging records (also the ones the level dropped), what each DataFrame and tensor looked like, and what could not be recorded. A small command line reads the recording, one short answer at a time.
 
 Ormaos shows what happened; you, or your coding agent, decide whether that is what should have happened. It describes and counts, and gives no verdict on your program.
 
-It records shapes, never values: types, lengths and structure, not the content of an argument, an environment variable or an exception message. Nothing leaves your machine: no AI, no network, no telemetry. The package uses only the Python standard library.
+It records shapes, never values: types, lengths and structure, not the content of an argument, an environment variable or an exception message. Values are recorded only in a run where you ask for them with `--values`, cut and masked (see "Values, only when you ask"). Nothing leaves your machine: no AI, no network, no telemetry. The package uses only the Python standard library.
 
 ## Install
 
@@ -47,8 +47,18 @@ r1:e1 validate.SkuFormatError: swallowed
   left calls   check_sku [r1:c168], check_order [r1:c167]
   handled at  job.py:57 in sync_orders  [r1:c130]  and not raised again
   message     not recorded; args: tuple[1 str]
+  logs        6 logging records in the call that handled it and below (6 dropped by the level)  [r1:l2]
   same type, same handler: 6 in all: r1:e1 r1:e2 r1:e3 r1:e4 r1:e5 ...
-next: ormaos tree r1:c130 | ormaos io r1:c130 | ormaos tree r1:c168 | ormaos exceptions r1:e2 | ormaos path r1:e1
+next: ormaos tree r1:c130 | ormaos logs r1:c130 | ormaos io r1:c130 | ormaos tree r1:c168 | ormaos exceptions r1:e2
+```
+
+The handler logged each skipped order as a warning, and the level of the logger dropped all six:
+
+```
+$ ormaos logs r1:e1
+r1:e1 sync_orders and the calls below it: 6 logging records (WARNING 6), 6 dropped by the level
+  6x WARNING order_sync "order %s skipped: %s"  dropped by the level  at job.py:58 in sync_orders  [r1:l2]
+next: ormaos logs r1:l2 | ormaos tree r1:c130 | ormaos logs r1:c16
 ```
 
 ## What is recorded
@@ -59,10 +69,13 @@ The recording is a folder, `.ormaos/r1/`, in the directory where you ran the com
 - **calls**: the call tree of your code, with the shape of the arguments and of the result (`orders: list[36 parse.Order]`), the file and line, and how long each call took.
 - **exceptions**: every exception that passes through your code, where it was raised and where it was handled. One that entered an `except` and was not raised again is marked `swallowed`.
 - **io**: sqlite3 statements, files opened, read and written, subprocesses started and HTTP requests, each with the line of your code that caused it.
+- **logs**: every record your code asks of `logging`: the level, the logger, the line of your code, the message template (`"order %s skipped: %s"`) and how many arguments it had. A record that the level of the logger dropped is recorded too, marked `dropped`.
+- **dataframes**: when your program imported pandas, of each DataFrame or Series that a call of your code receives or returns: the rows, the columns, their dtypes and the nulls per column.
+- **tensors**: when your program imported numpy or torch, of each array or tensor that a call of your code receives or returns: the shape, the dtype, the device, and its numeric health (how many NaN, how many inf, the smallest and the largest number).
 - **path**: line by line, only inside a scope you ask for with `--path`.
 - **not_collected**: what this run could not record, with the reason, said when it happens.
 
-Every call, exception and I/O event says which process, which thread and, inside asyncio, which task it ran in. They are small numbers that belong to one recording (`process 2`, `thread 3`, `task 5`).
+Every call, exception, I/O event and logging record says which process, which thread and, inside asyncio, which task it ran in. They are small numbers that belong to one recording (`process 2`, `thread 3`, `task 5`).
 
 **The command line** is recorded by name: the executable, a Python interpreter further along the command, the script path or the module after `-m`, and the names of options. Every other word is a value and is kept as its shape, `<str[N]>` for a string of N characters. So is the program text after `-c`.
 
@@ -75,7 +88,7 @@ command: python job.py --token <str[3]> --mode=<str[4]>
 
 ## What is not recorded
 
-- **Values.** Arguments, results, exception messages, the values of environment variables, the values on the command line, SQL parameters and literals, file contents, request headers and bodies, URL query strings.
+- **Values.** Arguments, results, exception messages, the values of environment variables, the values on the command line, SQL parameters and literals, file contents, request headers and bodies, URL query strings, the arguments and the formatted message of a logging record, the cells of a DataFrame, the numbers of an array or a tensor. Two things come close and are said where they appear: the smallest and the largest number of an array are numbers of your data, and the names of the columns of a DataFrame are recorded as names. With `--values`, and only then, arguments, results and exception messages are recorded (see "Values, only when you ask").
 - **Calls inside the standard library and installed packages.** "Your code" is every file outside the standard library and outside `site-packages` (a path that contains `site-packages/` counts as a library). Set `ORMAOS_ONLY` to a list of paths, separated like `PATH`, to narrow it.
 - **Code compiled from a string under a made-up name.** Code from `compile` or `exec` is yours when its file name is `<string>`, `<stdin>` or a notebook cell.
 - **Code of your program that runs in the middle of the recorder.** A signal handler or a `__del__` that Python runs while Ormaos is noting an event is not recorded.
@@ -84,28 +97,29 @@ command: python job.py --token <str[3]> --mode=<str[4]>
 
 `ormaos show --json` lists every kind of thing that is never recorded, with the reason, next to the notes of that run.
 
-Names are recorded: file paths, the names of functions, classes and exception types, table names, host names, the names of programs. A name that your program builds from data (a class made with `type(name, ...)`, a file named after a customer) is recorded as it is.
+Names are recorded: file paths, the names of functions, classes and exception types, table names, host names, the names of programs, the names of loggers, the labels of DataFrame columns that are text. A message template is text written in your code, like a SQL statement, and is recorded. A name that your program builds from data (a class made with `type(name, ...)`, a file named after a customer) is recorded as it is.
 
 ## Reading a recording
 
-Everything in a recording has a short address: `r1` is the recording, `r1:c7` a call, `r1:e1` an exception, `r1:i3` an I/O event. `last` is the newest recording, and `last:e1` works too. An address belongs to one recording. Every answer is short and ends with `next:`, the commands for the next question.
+Everything in a recording has a short address: `r1` is the recording, `r1:c7` a call, `r1:e1` an exception, `r1:i3` an I/O event, `r1:l2` a logging record. `last` is the newest recording, and `last:e1` works too. An address belongs to one recording. Every answer is short and ends with `next:`, the commands for the next question.
 
 ```bash
-ormaos show [r1]            # the overview: counts, swallowed and uncaught exceptions, I/O repeated by line of code
+ormaos show [r1]            # the overview: counts, swallowed and uncaught exceptions, I/O repeated by line of code, logs by level, where NaN or inf was seen
 ormaos show r1 --full       # the same, with the header, every process and every not_collected note in full
 ormaos exceptions r1        # the exceptions of a recording or a call, swallowed first
 ormaos exceptions r1:e1     # one exception: where it was raised, the calls it left, where it was handled
-ormaos tree r1:c130         # the calls below a call, or the top of a recording
+ormaos tree r1:c130         # the calls below a call, or the top of a recording; under each call, its DataFrames, arrays and tensors
 ormaos tree r1 --function check_order   # every call of a function; --file 'app/*.py' for the calls of some files
 ormaos io r1:c130           # the I/O of a call and of the calls below it, by line of code
+ormaos logs r1:c130         # the logging records of a call and of the calls below it, also the dropped ones
 ormaos path r1:e1           # the lines a call ran, in order (needs --path, see below)
 ormaos diff r1 r3           # what r3 did differently from r1
 ormaos list                 # the recordings, newest first, each with its state
 ormaos status               # what works here, the limits, the space .ormaos/ uses
 ```
 
-- `tree`, `exceptions`, `path` and `io` take a recording, a call or an exception. An exception stands for the call that handled it. `show` takes a recording.
-- Every answer is bounded. `--limit N` asks for more lines and `--offset N` skips entries you have seen, on `tree`, `exceptions`, `path`, `io` and `list` (`diff` has `--limit`). `tree` also takes `--depth N`, `io` takes `--kind sqlite|file|subprocess|http`.
+- `tree`, `exceptions`, `path`, `io` and `logs` take a recording, a call or an exception. An exception stands for the call that handled it. `io` and `logs` also take one of their own events (`r1:i3`, `r1:l2`). `show` takes a recording.
+- Every answer is bounded. `--limit N` asks for more lines and `--offset N` skips entries you have seen, on `tree`, `exceptions`, `path`, `io`, `logs` and `list` (`diff` has `--limit`). `tree` also takes `--depth N`, `io` takes `--kind sqlite|file|subprocess|http`, `logs` takes `--level NAME` and `--dropped`.
 - `--json` on every reading verb and on `guide` prints one JSON document on stdout, also for errors (`"kind": "error"`). Every document has `"kind"`, `"version"`, `"next"` (addresses) and `"next_commands"`. `ormaos run` has `--json-out FILE` instead, which writes the overview to a file: the JSON is never mixed with your program's output.
 - An option is written in full: `--lim` is not `--limit`.
 - `ormaos <verb> --help` ends with an example.
@@ -122,12 +136,12 @@ io: 312x sqlite "SELECT id, state FROM task WHERE id = ?" from tasks.py:47  [r1:
 A recording holds strings that the recorded program chose: the names of its files, functions and exception types, SQL text, the names of programs and hosts, the words of its command line. A function can be named like an order to the reader; it is still only a name. Ormaos marks every such string, so that a person or an agent can tell what the program wrote from what Ormaos says:
 
 - **In text**, a string of the program is printed as it is when it is one plain word (a name: letters, digits and `_ . / - < > [ ] : + ~ @ = %`). Anything else, so anything with a space, is printed between double quotes on one line, with quotes, line breaks and every character that is not printable escaped: `sqlite "SELECT on_hand FROM stock WHERE sku = ?"`. Text of the program never starts a line of an answer. The lines of source that `ormaos path` shows come after a `|`.
-- **In `--json`**, every document about a recording has `program_data`. Its `fields` names the fields of that document whose content is text of the program (every string inside them, at any depth, keys included): `fn`, `file`, `type`, `args`, `sql`, `target`, `command` and so on. Its `quoting` names the fields where a sentence of Ormaos quotes such text (`reason`, `error`, `next_commands`, ...); there a string of the program is one plain word or is between double quotes, as in text.
+- **In `--json`**, every document about a recording has `program_data`. Its `fields` names the fields of that document whose content is text of the program (every string inside them, at any depth, keys included): `fn`, `file`, `type`, `args`, `sql`, `target`, `command`, `logger`, `template`, `value` and so on. The names of DataFrame columns are inside `args` and `ret`. Its `quoting` names the fields where a sentence of Ormaos quotes such text (`reason`, `error`, `next_commands`, ...); there a string of the program is one plain word or is between double quotes, as in text.
 - A command that Ormaos suggests (`next:`) has only plain words of the program in it; any other word is left for you to put back, like the values.
 
 A test records a program whose folder, file, function, exception types, files, programs and comments are instructions to an agent, and reads every answer: the planted text is there, and only ever marked as data.
 
-**The exit codes.** A reading verb (`show`, `tree`, `exceptions`, `path`, `io`, `diff`, `list`, `status`, `guide`) exits with `0` when it answers and `1` when the question has no answer (no such recording or address, no lines recorded for that call, a recording that cannot be read); the reason is on stderr, or in the JSON document with `--json`. `2` means the command line was not understood. See "Exit codes" for `ormaos run`.
+**The exit codes.** A reading verb (`show`, `tree`, `exceptions`, `path`, `io`, `logs`, `diff`, `list`, `status`, `guide`) exits with `0` when it answers and `1` when the question has no answer (no such recording or address, no lines recorded for that call, a recording that cannot be read); the reason is on stderr, or in the JSON document with `--json`. `2` means the command line was not understood. See "Exit codes" for `ormaos run`.
 
 **The status of an exception:** `swallowed` (it entered an `except` and was not raised again; "handled at" is the line of that `except`), `uncaught` (it ended the program), `replaced` (another one was raised from its handler), `exit` (a `SystemExit` that ended the program; one that your program catches is `swallowed` like any other), `ended at await` (see below), or `no handler seen`.
 
@@ -136,7 +150,7 @@ A test records a program whose folder, file, function, exception types, files, p
 ```
 $ ormaos tree r1:c130 --depth 1 --limit 4
 inside: r1:c1 <module> > r1:c16 main
-r1:c130 sync_orders(conn: sqlite3.Connection, orders: list[36 parse.Order]) -> int  job.py:49  …ms  io 180  [swallowed 6x validate.SkuFormatError: r1:e1]  calls below: 66
+r1:c130 sync_orders(conn: sqlite3.Connection, orders: list[36 parse.Order]) -> int  job.py:49  …ms  io 180  logs 6  [swallowed 6x validate.SkuFormatError: r1:e1]  calls below: 66
   r1:c131 check_order(order: parse.Order) -> NoneType  validate.py:47  …us  calls below: 3
   r1:c135 apply_order(conn: sqlite3.Connection, order: parse.Order) -> bool  inventory.py:78  …us  io 6  calls below: 1
   r1:c137 check_order(order: parse.Order) -> NoneType  validate.py:47  …us  calls below: 3
@@ -209,6 +223,56 @@ How it is observed. Ormaos replaces and wraps nothing: `open` is still `open`, a
 - `read` and `write` on a file, and the status of an HTTP response, are seen through `sys.monitoring`. `requests` and `httpx` are never imported by Ormaos: their code is recognised when your program runs it.
 - sqlite3 has no event for statements, so Ormaos sets the trace callback of each connection. See "Limitations".
 
+### Logs: `ormaos logs`
+
+```bash
+ormaos logs r1              # every logging record of the recording, grouped by level, logger, template and line
+ormaos logs r1:c130         # of one call and the calls below it (or r1:e1: the call that handled the exception)
+ormaos logs r1 --dropped    # only the records the level of the logger dropped
+ormaos logs r1 --level warning
+ormaos logs r1:l2           # one record: where it was asked for, inside which calls, whether it was made
+```
+
+A record is seen where your code asks for it: `log.info(...)`, `logging.warning(...)`, `log.exception(...)`, `log.log(level, ...)`, a `LoggerAdapter`. `dropped by the level` means the level of the logger (or `logging.disable`) stopped the record before it was made, so no handler ever saw it. Records asked for in a row at the same line, with the same level and template, are one entry with a count.
+
+| Recorded | Never recorded |
+|---|---|
+| the level, the name of the logger, the file, line and function of your code that asked, the call it was in, the thread | the arguments of the record, the formatted message |
+| the message template, when it is a string written in the code of the caller (`"order %s skipped: %s"`) | a message made at run time (an f-string, a concatenation): it is a value, and only its type and length are kept (`str[31]`) |
+| how many arguments it had, whether it carried an exception (`exc_info`), whether the level dropped it | what a filter or a handler did with it afterwards, where it was written |
+
+Only the standard `logging` module is seen: not `print`, not `warnings`, not another logging library unless it hands its records to `logging`. A record asked for with no line of your code waiting for it (a library thread) is counted in `not_collected`, with the names of the first loggers. What a library logs while it is being imported is not recorded.
+
+### DataFrames, arrays and tensors: `ormaos tree`
+
+When your program imported pandas, numpy or torch, each call of your code that receives or returns a DataFrame, a Series, an array or a tensor has one more line per such value in `ormaos tree` (and `args`/`ret` hold the same in `--json`):
+
+```
+r1:c2 clean(df: DataFrame[3x2], limit: int) -> DataFrame[1x2]  job.py:12  …ms
+      df: 3 rows x 2 columns: sku str 1 null, qty float64 1 null
+      returned: 1 row x 2 columns: sku str 0 null, qty float64 0 null
+r1:c6 step(model: torch.nn.modules.linear.Linear, batch: Tensor[8x4 float32 cpu], ...) -> Tensor[scalar float32 cpu]  train.py:7  …us
+      batch: shape 8x4, float32, cpu, nan 0, inf 0, min -2.11522, max 2.00498
+      returned: shape scalar, float32, cpu, nan 0, inf 1, min inf, max inf
+```
+
+`ormaos show` counts them and names the first call where an array or a tensor had NaN or inf:
+
+```
+tensors: an array or a tensor was an argument or a result 36 times, 9 with NaN or inf: return of step at train.py:7  [r1:c6]
+```
+
+| Capability | Recorded | Never recorded |
+|---|---|---|
+| `dataframes` (pandas `DataFrame`, `Series`) | rows, columns, the name and dtype of each column (the first 50), nulls per column, the name of a Series | the cells, the index |
+| `tensors` (`numpy.ndarray`, `torch.Tensor`, `torch.nn.Parameter`) | shape, dtype, device, how many NaN, how many inf, the smallest and the largest number | every other number |
+
+- Ormaos never imports pandas, numpy or torch. It looks at a value only when your program has imported the library, and only at objects of exactly these types (not a subclass, not a frame inside a list or a dict, not a local variable).
+- A column label that is text is recorded as a name. In a frame whose labels come from the data (a pivot), those labels are in the recording; a label that is not text is recorded by its type.
+- The smallest and the largest number are numbers of your data. They are the only ones written.
+- Counting has limits, and each one is said in `not_collected` when it is reached: nulls are not counted in a frame of more than 1,000,000 cells (`ORMAOS_MAX_CELLS`), health is not computed for an array of more than 1,000,000 elements (`ORMAOS_MAX_ELEMENTS`), for a tensor that is not on the CPU (it would be copied from the device), while `torch.jit` traces, or after the counting has taken 2 seconds in one process (`ORMAOS_MAX_HEALTH_MS`). The shape, the dtype and the device are always there. Health is computed for float and integer dtypes.
+- Both need `calls`. `ormaos run --only context,exceptions,io` leaves them out, for a training loop with very many calls.
+
 ### Two recordings: `ormaos diff`
 
 Here `r3` is a run after a fix in `parse.py` that cleans the SKU when a row is read (`sku=row["sku"].strip().upper(),`).
@@ -216,8 +280,8 @@ Here `r3` is a run after a fix in `parse.py` that cleans the SKU when a row is r
 ```
 $ ormaos diff r1 r3
 r1 -> r3, matched by place in the code and order, not by address
-  r1: exit 0, 322 calls, 7 exceptions, 182 io events
-  r3: exit 0, 346 calls, 1 exception, 218 io events
+  r1: exit 0, 322 calls, 7 exceptions, 182 io events, 8 logging records
+  r3: exit 0, 346 calls, 1 exception, 218 io events, 2 logging records
 calls: 6 of 31 places differ
   check_order at validate.py:47: 36 calls in both; 6 raised in r1, none in r3; call 7 raised in r1 and returned in r3  [r1:c167 r3:c167]
   check_sku at validate.py:22: 36 calls in both; 6 raised in r1, none in r3; call 7 raised in r1 and returned in r3  [r1:c168 r3:c168]
@@ -234,13 +298,18 @@ io: 6 of 8 groups differ
   sqlite "UPDATE stock SET on_hand = on_hand - ? WHERE sku = ?"  at inventory.py:101 in apply_order: 30 in r1, 36 in r3  [r1:i6 r3:i6]
   sqlite "INSERT INTO applied_orders (order_id, sku, quantity, applied_at) VALU..."  at inventory.py:105 in apply_order: 30 in r1, 36 in r3  [r1:i7 r3:i7]
   sqlite COMMIT  at inventory.py:100 in apply_order: 30 in r1, 36 in r3  [r1:i8 r3:i8]
+logs: 1 of 3 groups differ
+  WARNING order_sync "order %s skipped: %s"  dropped by the level  at job.py:58 in sync_orders: 6 in r1, none in r3  [r1:l2]
+data: the same in both (0 places)
 not compared: values, shapes of arguments and results, durations, cpu and memory, the lines of `path`, which process or thread an event was in, the versions of the code
-next: ormaos exceptions r1:e1 | ormaos tree r1:c167 | ormaos io r1:i3 | ormaos tree r3:c167 | ormaos io r3:i3
+next: ormaos exceptions r1:e1 | ormaos tree r1:c167 | ormaos io r1:i3 | ormaos logs r1:l2 | ormaos tree r3:c167
 ```
 
 `diff` also says whether the two recordings ran the same version of the code, when git knows it: `code: the two code versions differ: the same git commit 75c191a2f3, and the uncommitted changes are not the same (none in r1, 1 file changed in r3)`, or `the same code version in r1 and r3`. When no commit was read in either (the demo above is run outside a repository), the last line says that the versions of the code were not compared.
 
-An address belongs to one recording, so `diff` never matches by address. It matches a call, an exception or an I/O event by where it is in the code (file, function, line), and events at the same place by order. The answer says what each recording has, with the counts; it does not say which one is right. Two recordings of the same code and the same input give `the same in both` three times.
+An address belongs to one recording, so `diff` never matches by address. It matches a call, an exception, an I/O event or a logging record by where it is in the code (file, function, line), and events at the same place by order. The answer says what each recording has, with the counts; it does not say which one is right. Two recordings of the same code and the same input give `the same in both` five times.
+
+`data:` compares the DataFrames, arrays and tensors at the calls. For each place (a function and one of its arguments, or its result) it names the first call, in order, where what was recorded is not the same: `frame of clean at job.py:6, call 1: 4 rows x 3 columns: ... in r1; 3 rows x 3 columns: ... in r2`, or `nan 0` in one and `nan 1` in the other. The smallest and the largest number are not compared.
 
 ### The `StopIteration` of an `await`
 
@@ -274,9 +343,31 @@ ormaos run --only calls,io -- python job.py        # the capabilities to record,
 ormaos run --only context -- python train.py       # only the command, its processes, exit code, time and memory
 ```
 
-The capabilities are `context`, `calls`, `exceptions`, `path` and `io`. `context` is always recorded. `path` also needs `calls` and a scope (`--path`). A name that is not a capability is rejected before anything runs, with exit code 2 and the list of names. The choice reaches every Python process of the recording (in `ORMAOS_CAPABILITIES`), and what was left out is in `not_collected`, with the reason.
+The capabilities are `context`, `calls`, `exceptions`, `path`, `io`, `logs`, `dataframes` and `tensors`. `context` is always recorded. `path` also needs `calls` and a scope (`--path`); `dataframes` and `tensors` need `calls`. `values` is not a capability of `--only`: it has its own option. A name that is not a capability is rejected before anything runs, with exit code 2 and the list of names. The choice reaches every Python process of the recording (in `ORMAOS_CAPABILITIES`), and what was left out is in `not_collected`, with the reason.
 
 With `--only context` nothing is watched inside the program. With any other choice, the calls and exceptions that were not asked for are still followed while the program runs (the I/O and the lines are attached to them) and are left out when the recording is written: the recording is smaller, the program is not much faster.
+
+The I/O events are the same whatever else is recorded: a test records one program with eight capability sets and compares the I/O of each, by kind, by line and by count.
+
+## Values, only when you ask: `--values`
+
+```bash
+ormaos run --values -- python job.py
+```
+
+Without this option no value is recorded, and nothing turns it on by itself: not an environment of the project, not `--only`. With it, this one recording also holds:
+
+- the arguments and the results of the calls, and the messages of the exceptions,
+- when they are `None`, `bool`, `int`, `float`, `str`, or a `list`, `tuple`, `set`, `frozenset` or `dict` of those (two levels, the first 10 items). An object of any other type keeps its shape only: writing it would run code of your program.
+- each cut at 200 characters (`ORMAOS_MAX_VALUE`), with the full length said,
+- with what is likely a secret written as `***`: a value whose name says so (an argument, a dict key or a function named like `token`, `key`, `password`, `secret`, `auth`, `cookie`, `session`, `credential`), the user and password of a URL, `name=value` pairs with such a name inside a text, `Bearer ...`, keys with a known prefix, and long random strings (hashes, UUIDs, JWTs).
+
+```
+r2:c3 norm(x: ndarray[3 float64], t: Tensor[2x3 float32 cpu], token: str[3]="***") -> tuple[2]  job.py:19  …us
+  message     "bad order 17 for ana@example.com"  (recorded with --values: cut at a size limit, likely secrets written as ***)
+```
+
+The recording says that it holds values: in the header of every process file (`core.values`, and `values` among the capabilities), in `ormaos show` (`values: recorded in this recording ...`) and in `not_collected`. Masking goes by names and forms; it is a best effort, and a secret with a plain name and a plain form is written. Environment values, SQL parameters, file contents, request bodies and the arguments of logging records are not recorded with `--values` either. `ormaos diff` does not compare values.
 
 ## Which code ran
 
@@ -293,7 +384,7 @@ with ormaos.record():
 
 The block is recorded into `.ormaos/` like a run, with the Python processes started inside it, and is read with the same commands. Only what runs inside the block is recorded.
 
-- Options: `path="job.py:sync_orders"` (one scope, or a list), `io=False`, `only="calls,io"` (or a list; a name that is not a capability raises `ValueError` when `record` is called, before the block), `summary=True` (the short summary on stderr when the block ends; nothing is printed without it), `root="some/folder"` (the recordings go to that folder instead of `./.ormaos`; the reading commands only read `./.ormaos`).
+- Options: `path="job.py:sync_orders"` (one scope, or a list), `io=False`, `only="calls,io"` (or a list; a name that is not a capability raises `ValueError` when `record` is called, before the block), `values=True` (the same as `--values`; the default is `False`), `summary=True` (the short summary on stderr when the block ends; nothing is printed without it), `root="some/folder"` (the recordings go to that folder instead of `./.ormaos`; the reading commands only read `./.ormaos`).
 - The object it gives has `name` (`r3`), `directory` and `reason` (why nothing is recorded, when that is the case).
 - If the recording cannot start, the block runs unrecorded and nothing is raised or printed. An exception of the block goes through unchanged.
 - Under `ormaos run`, the block is part of that recording.
@@ -308,7 +399,7 @@ ormaos guide --agents-md --write           # shows the change as a diff, then ad
 ormaos guide --agents-md --write FILE      # the same, for another file
 ```
 
-The guide is written for a coding agent and is read in one call. It starts with what Ormaos answers (what ran, how often, what was raised and caught, what I/O happened, what was not recorded), then how to ask, then how to compare two executions (record, change, record again, `ormaos diff`), then one short part per kind of program (web backend, jobs, tests, data, ML, AI apps, code written by agents) with the questions about the execution that each one asks and the verb that answers each, and it ends with the capabilities that this Python can record. Without `--write`, no file is touched. [skills/ormaos/SKILL.md](skills/ormaos/SKILL.md) is the same guidance as a skill: copy the folder `skills/ormaos` into the skills folder of your agent.
+The guide is written for a coding agent and is read in one call. It starts with what Ormaos answers (what ran, how often, what was raised and caught, what I/O happened, what was logged, what the data looked like, what was not recorded), then how to ask, then how to compare two executions (record, change, record again, `ormaos diff`), then one short part per kind of program (web backend, jobs, tests, data, ML, AI apps, code written by agents) with the questions about the execution that each one asks and the verb that answers each, and it ends with the capabilities that this Python can record. Without `--write`, no file is touched. [skills/ormaos/SKILL.md](skills/ormaos/SKILL.md) is the same guidance as a skill: copy the folder `skills/ormaos` into the skills folder of your agent.
 
 ## Exit codes
 
@@ -341,13 +432,13 @@ followed by `nothing left to write` or `events not written`. When nothing saw th
 
 A recording is `.ormaos/r<N>/`, with `run.jsonl` (written by `ormaos run` or by the block) and one `p<pid>-<time>.jsonl` per Python process. `.ormaos/` has its own `.gitignore`. The format is provisional and will change: every file starts with a line that says `"format": "provisional-0"`.
 
-- The first line of a process file has two parts. `core` is what a recorder of any language would write: the process (`pid`, `ppid`, `cwd`), the `capabilities` that were recorded (`context`, `calls`, `exceptions`, `path`, `io`), what is never recorded, and `anchor`. `python` is what only this recorder knows: the version, the executable, how Python was started, whether the process was forked, the path scope.
+- The first line of a process file has two parts. `core` is what a recorder of any language would write: the process (`pid`, `ppid`, `cwd`), the `capabilities` that were recorded (`context`, `calls`, `exceptions`, `path`, `io`, `logs`, `dataframes`, `tensors`, and `values` when the run asked for them), `values` (`false`, or what was recorded of them and how it was cut and masked), what is never recorded, and `anchor`. `python` is what only this recorder knows: the version, the executable, how Python was started, whether the process was forked, the path scope.
 - The first line of `run.jsonl` has only `core`: the command (by name and shape), the working directory, the names of the environment variables, the platform, and `anchor`.
 - `anchor` ties the times of the events to the wall clock: `{"t": 0, "unix": ..., "clock": "monotonic, nanoseconds"}`. Event times (`t`) are nanoseconds on a monotonic clock, and the anchor says which moment `t = 0` was.
 
 ## Compatibility
 
-[docs/compatibility.md](docs/compatibility.md) has one small example per row, run in CI: pytest, Flask, FastAPI, Django, a Click command line, pandas, `with ormaos.record():` in a script, a Jupyter notebook, and coverage.py running at the same time. Each row says "works" or "works, with these limits".
+[docs/compatibility.md](docs/compatibility.md) has one small example per row, run in CI: pytest, Flask, FastAPI, Django, a Click command line, pandas, numpy, torch on the CPU, `with ormaos.record():` in a script, a Jupyter notebook, and coverage.py running at the same time. Each row says "works" or "works, with these limits".
 
 ## Limitations
 
@@ -355,7 +446,7 @@ What Ormaos does to your program:
 
 - **It takes one `sys.monitoring` tool id.** Ormaos uses tool id 4, or 3 when 4 is taken. A program that asks for that same id gets `ValueError: tool 4 is already in use`, and a program that takes all six ids cannot run under Ormaos. The ids of debuggers, coverage tools and profilers (0, 1, 2, 5) are free, and `sys.settrace` and `sys.setprofile` work as always. If your program turns Ormaos's tool off, recording stops there and `not_collected` says so.
 - **It sets the sqlite3 trace callback.** sqlite3 has no event for statements, so Ormaos sets the trace callback of each connection as soon as the connection is made: this is the one place where it sets something on an object of your program. If your program sets or clears the trace callback itself, your choice stays and works as always; the statements of that connection are not recorded after that, and `not_collected` names the connection and the line (when the call is made by Python code). If your program had already set a callback when Ormaos comes to set its own, yours is kept and called after Ormaos's, with the same statement; in that one case your callback has one more frame above it on the stack.
-- **`with ormaos.record():` changes the environment during the block.** It sets `ORMAOS_DIR`, `ORMAOS_PATH` and `ORMAOS_IO` (and `ORMAOS_CAPABILITIES` when `only=` is given) in `os.environ` (that is how child processes find the recording), and when the block ends it puts each back to the value your program had, or removes it if it had none. Every recording of a block says so in `not_collected`.
+- **`with ormaos.record():` changes the environment during the block.** It sets `ORMAOS_DIR`, `ORMAOS_PATH` and `ORMAOS_IO` (and `ORMAOS_CAPABILITIES` when `only=` is given, `ORMAOS_VALUES` when `values=True`) in `os.environ` (that is how child processes find the recording), and when the block ends it puts each back to the value your program had, or removes it if it had none. Every recording of a block says so in `not_collected`.
 - **Your program can see Ormaos.** `.ormaos/` is created in the current directory. Under `ormaos run`, `ORMAOS_DIR` is in the environment, and a few modules (`ormaos` and some of the standard library) are already imported when your program starts.
 - **`ormaos run` runs `git` before your command.** Three read-only git commands in the working directory (`rev-parse`, `status`, `diff`), with `GIT_OPTIONAL_LOCKS=0` so that nothing is written to the repository, each given 5 seconds.
 - **`ormaos run` waits a moment at the end.** After the command has ended, it waits up to one second for Python processes of the recording that are still alive, before it prints the summary.
@@ -364,7 +455,8 @@ What Ormaos does to your program:
 The cost:
 
 - **Recording adds work to every call of your code.** A program that makes very many small calls runs many times slower while it is recorded, and its recording is large. A program that spends its time in I/O or inside libraries is affected much less. See "Overhead".
-- **Limits per process.** At most 200,000 calls, 50,000 exceptions, 200,000 lines and 100,000 I/O events are kept per process (`ORMAOS_MAX_CALLS`, `ORMAOS_MAX_EXCEPTIONS`, `ORMAOS_MAX_LINES`, `ORMAOS_MAX_IO`). What comes after is listed in `not_collected`. The work of noting an event is still done after a limit is reached.
+- **Limits per process.** At most 200,000 calls, 50,000 exceptions, 200,000 lines, 100,000 I/O events and 50,000 logging records are kept per process (`ORMAOS_MAX_CALLS`, `ORMAOS_MAX_EXCEPTIONS`, `ORMAOS_MAX_LINES`, `ORMAOS_MAX_IO`, `ORMAOS_MAX_LOGS`). What comes after is listed in `not_collected`. The work of noting an event is still done after a limit is reached.
+- **Describing data takes time.** Counting the nulls of a frame and the NaN of an array reads the whole of it, at every call that receives or returns it. The limits above bound it (size, and 2 seconds per process); `--only` without `dataframes` and `tensors` does none of it.
 - **Reading a large recording.** `show`, `list`, `status` and the summary read a recording line by line and keep no call in memory. `tree`, `exceptions`, `io`, `path` and `diff` load the whole recording.
 
 What a recording can miss (each is said in `not_collected` when it happens, unless noted):
@@ -376,6 +468,8 @@ What a recording can miss (each is said in `not_collected` when it happens, unle
 - A file that is iterated (`for line in f`, `csv.reader(f)`) or written by `print(..., file=f)` is read or written inside C code, so only its `open` is seen. A file that was opened and that no call was seen reading (or writing) is listed, with the line that opened it; this goes by file name, so a file read once through `read()` and once by iteration is not listed.
 - Sockets, directory and file-system operations (`os.listdir`, `os.mkdir`, `os.remove`, ...) and `os.read`/`os.write` are not recorded; each line of your code that does one is listed, with a count.
 - I/O that no line of your code is waiting for is not recorded; it is counted in one line.
+- A logging record made without the functions of a logger (`Logger.handle`, `Logger.makeRecord` called directly, a record made in C) is not seen (not listed).
+- A logger whose class replaces `debug`, `info` and the others with its own code is seen only when that code calls the standard ones.
 - A path or a program name longer than 300 characters is cut.
 - Other databases, and anything a C library does by itself, are never seen (not listed).
 
@@ -389,6 +483,9 @@ What a recording can say imprecisely:
 - A secret that is part of a URL path (`/reset/<token>`) is recorded with the path.
 - On the command line, every word that is not an option, a script or a module is hidden, also a harmless one such as a subcommand.
 - The hash of the uncommitted changes covers the files git tracks. Two recordings whose only difference is in a file that git does not track have the same hash.
+- `dropped by the level` is what the logger decided. A record that the logger let through and a handler or a filter then stopped is shown as made.
+- A message template that your code keeps in a variable or a constant of another module is recorded as made at run time (its shape only): a template is recognised when it is a string written in the function that logs.
+- With `--values`, masking is by name and form: it can leave a secret (a short password in an argument named `value`) and it can hide a harmless text (a long identifier with digits).
 - In text, a name of your program that is one plain word is printed without quotes, whatever the word says. In `--json` it is in a field that `program_data` names.
 
 Tested on Linux only.
@@ -422,6 +519,7 @@ uv run ormaos --version
 uv run ruff format . && uv run ruff check .
 uv run mypy --strict src
 uv run pytest
+uv sync --group data && uv run --group data pytest                    # with pandas, numpy and torch (CPU): the tests of dataframes and tensors
 uv sync --group compat && uv run --group compat pytest tests/compat   # the compatibility matrix
 ```
 

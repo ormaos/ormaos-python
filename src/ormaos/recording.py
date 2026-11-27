@@ -15,7 +15,8 @@ records are written in chunks, and each chunk ends with a checkpoint that
 lists what was open then. The calls and exceptions of the checkpoints that
 never got their final record are added as they were last written.
 
-Addresses (``r3:c42``, ``r3:e5``, ``r3:i7``) are given here, at read time:
+Addresses (``r3:c42``, ``r3:e5``, ``r3:i7``, ``r3:l2`` for a logging record)
+are given here, at read time:
 processes in start order, then records in the order they were created in each
 process.
 """
@@ -88,6 +89,14 @@ class Process:
     # of reading, so that an overview can say what was repeated.
     io_groups: dict[Any, list[Any]] = field(default_factory=dict)
     io_ids: Any = None  # the ids of its I/O events, sorted
+    # Logging records: how many by level name, counting the repeats, and how
+    # many of them the level dropped. Filled in both ways of reading.
+    log_counts: dict[str, int] = field(default_factory=dict)
+    log_dropped: int = 0
+    logs: list[Record] = field(default_factory=list)
+    # The first calls that received or returned an array or a tensor with NaN
+    # or inf: (the id of the call, the call as far as an overview needs it).
+    nonfinite: list[Record] = field(default_factory=list)
 
     @property
     def ending_text(self) -> str:
@@ -110,6 +119,7 @@ class Process:
             )
         return "has no end record and no signal was seen (it may still be running)"
 
+    n_logs: int = 0  # how many logging records, repeats not counted
     written_until: int | None = None  # `t` of the last checkpoint
     calls: list[Record] = field(default_factory=list)
     exceptions: list[Record] = field(default_factory=list)
@@ -179,6 +189,46 @@ class Recording:
     @property
     def io(self) -> list[Record]:
         return [event for proc in self.processes for event in proc.io]
+
+    @property
+    def logs(self) -> list[Record]:
+        return [record for proc in self.processes for record in proc.logs]
+
+    @property
+    def log_counts(self) -> dict[str, int]:
+        """Logging records by level name, counting the repeats of a record."""
+        out: dict[str, int] = {}
+        for proc in self.processes:
+            for level, count in proc.log_counts.items():
+                out[level] = out.get(level, 0) + count
+        # The usual levels first, the highest first; then the others.
+        rank = {name: at for at, name in enumerate(LOG_LEVELS)}
+        return dict(sorted(out.items(), key=lambda item: rank.get(item[0], 99)))
+
+    @property
+    def log_dropped(self) -> int:
+        return sum(proc.log_dropped for proc in self.processes)
+
+    def data_count(self, name: str) -> int:
+        """How many times a DataFrame (`dataframes`), an array or a tensor
+        (`tensors`) was an argument or a result, and how many of those had
+        NaN or inf (`tensors_nonfinite`): what each process counted."""
+        return sum(
+            count
+            for proc in self.processes
+            if type(count := (proc.end or {}).get(name)) is int
+        )
+
+    def has(self, capability: str) -> bool:
+        """Did a process of the recording record this capability?"""
+        return any(
+            capability in proc.header.get("capabilities", []) for proc in self.processes
+        )
+
+    @property
+    def values(self) -> bool:
+        """Was the recording made with values (`ormaos run --values`)?"""
+        return self.has("values")
 
 
 def recording_numbers(root: str) -> list[int]:
@@ -265,7 +315,7 @@ def _well_formed(rec: Record) -> bool:
     file can be damaged or written by something else."""
     if type(rec.get("id")) is not int:
         return False
-    for key in ("t", "dur", "line", "n", "thread"):
+    for key in ("t", "dur", "line", "n", "thread", "argc"):
         if key in rec and type(rec[key]) is not int:
             return False
     kind = rec["k"]
@@ -282,6 +332,28 @@ def _well_formed(rec: Record) -> bool:
                 return False
         return isinstance(rec.get("origin"), dict)
     return True
+
+
+MAX_NONFINITE = 5
+LOG_LEVELS = ("CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG")
+
+
+def nonfinite_names(call: Record) -> list[str]:
+    """The arguments of a call that are an array or a tensor with NaN or
+    inf; `return` for its result."""
+    names = []
+    args = call.get("args")
+    for name, found in args.items() if isinstance(args, dict) else ():
+        if isinstance(found, dict) and found.get("nonfinite"):
+            names.append(str(name))
+    ret = call.get("ret")
+    if isinstance(ret, dict) and ret.get("nonfinite"):
+        names.append("return")
+    return names
+
+
+def _brief_call(call: Record) -> Record:
+    return {key: call.get(key) for key in ("id", "fn", "file", "line")}
 
 
 def _hashable(value: Any) -> Any:
@@ -305,6 +377,7 @@ def _load_process(path: str, overview: bool = False) -> Process:
     checkpoints: list[Record] = []
     ids = array("q")
     io_ids = array("q")
+    log_ids = array("q")
     bad = 0
     first = True
     # Does the file end with everything written? True after the header, then
@@ -328,7 +401,10 @@ def _load_process(path: str, overview: bool = False) -> Process:
                         proc.has_path = True
                     clean = False
                     first = False
-                    continue
+                    if '"nonfinite":true' not in line:
+                        continue
+                    # A call with NaN or inf in an array: read in full below.
+                    ids.pop()
             if not line.strip():
                 continue
             try:
@@ -348,11 +424,25 @@ def _load_process(path: str, overview: bool = False) -> Process:
                     continue
             kind = rec.get("k")
             clean = kind == "checkpoint" and rec.get("idle") is True
-            if kind in ("call", "exc", "io") and not _well_formed(rec):
+            if kind in ("call", "exc", "io", "log") and not _well_formed(rec):
                 bad += 1  # valid JSON, but not a record this version writes
                 continue
             if kind == "call":
                 proc.calls.append(rec)
+                if '"nonfinite":true' in line and len(proc.nonfinite) < MAX_NONFINITE:
+                    names = nonfinite_names(rec)
+                    if names:
+                        proc.nonfinite.append({**_brief_call(rec), "values": names})
+            elif kind == "log":
+                level = str(rec.get("levelname"))
+                times = int(rec.get("n", 1))
+                proc.log_counts[level] = proc.log_counts.get(level, 0) + times
+                if rec.get("dropped"):
+                    proc.log_dropped += times
+                if overview:
+                    log_ids.append(rec["id"])
+                else:
+                    proc.logs.append(rec)
             elif kind == "exc":
                 proc.exceptions.append(rec)
             elif kind == "io":
@@ -405,6 +495,9 @@ def _load_process(path: str, overview: bool = False) -> Process:
     proc.calls.sort(key=lambda rec: rec.get("id", 0))
     proc.exceptions.sort(key=lambda rec: rec.get("id", 0))
     proc.io.sort(key=lambda rec: rec.get("id", 0))
+    proc.logs.sort(key=lambda rec: rec.get("id", 0))
+    proc.nonfinite.sort(key=lambda rec: rec.get("id", 0))
+    proc.n_logs = len(log_ids) if overview else len(proc.logs)
     proc.io_ids = array("q", sorted(io_ids))
     for call in proc.calls:  # every call, or in an overview the few read in full
         if type(call.get("thread")) is int:
@@ -579,6 +672,8 @@ def _overview_addresses(
         for key in ("during", "replaced_by"):
             if key in exc:
                 exc[f"{key}_addr"] = exc_addr.get(exc[key])
+    for found in proc.nonfinite:
+        found["addr"] = of(found.get("id"))
 
 
 def load(path: str, overview: bool = False) -> Recording:
@@ -627,6 +722,7 @@ def load(path: str, overview: bool = False) -> Recording:
     exc_n = 0
     io_n = 0
     io_seen = 0
+    log_n = 0
     for index, proc in enumerate(processes, start=1):
         proc.index = index
         # The address of the first event of each I/O group: its place among
@@ -662,6 +758,13 @@ def load(path: str, overview: bool = False) -> Recording:
             event["addr"] = f"{prefix}:i{io_n}"
             event["process"] = index
             event["call_addr"] = call_addr.get(event.get("call"))
+        for record in proc.logs:
+            log_n += 1
+            record["addr"] = f"{prefix}:l{log_n}"
+            record["process"] = index
+            record["call_addr"] = call_addr.get(record.get("call"))
+        for found in proc.nonfinite:
+            found["addr"] = call_addr.get(found.get("id"))
         for exc in proc.exceptions:
             exc["call_addr"] = call_addr.get(exc.get("at", {}).get("call"))
             exc["handled_addr"] = call_addr.get(exc.get("handled", {}).get("call"))

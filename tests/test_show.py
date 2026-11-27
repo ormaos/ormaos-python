@@ -43,6 +43,11 @@ def test_json_out_is_written_and_stdout_is_only_the_programs(work: Workdir) -> N
         "uncaught": 1,
         "taken_by_interpreter": 0,
         "io": 0,
+        "logs": 0,
+        "logs_dropped": 0,
+        "dataframes": 0,
+        "tensors": 0,
+        "tensors_nonfinite": 0,
     }
     (process,) = doc["context"]["processes"]
     assert process["complete"] is True and process["calls"] == 3
@@ -83,7 +88,8 @@ def test_json_out_is_written_and_stdout_is_only_the_programs(work: Workdir) -> N
     assert all(note["reason"] for note in doc["not_collected"])
     assert {
         "what": "values",
-        "reason": "by design: only type, length and structure are recorded",
+        "reason": "by design: only type, length and structure are recorded "
+        "(values are recorded only in a recording made with `ormaos run --values`)",
         "always": True,
     } in doc["not_collected"]
 

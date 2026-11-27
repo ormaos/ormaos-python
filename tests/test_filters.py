@@ -211,7 +211,10 @@ def test_show_full_has_the_header_the_context_and_every_note(work: Workdir) -> N
     assert any(line.startswith("the command and what it started: ") for line in full)
     process = next(line for line in full if line.startswith("process 1: pid "))
     assert f"Python {sys.version_info[0]}.{sys.version_info[1]}." in process
-    assert "; recorded: context, calls, exceptions, io; " in process
+    assert (
+        "; recorded: context, calls, exceptions, io, logs, dataframes, tensors; "
+        in process
+    )
     assert f" at {sys.executable}; " in process
     assert "  started as: " in full[full.index(process) + 1]
     # Every note, each with its reason: nothing is left behind a count.
@@ -233,6 +236,9 @@ def test_show_full_has_the_header_the_context_and_every_note(work: Workdir) -> N
         "calls",
         "exceptions",
         "io",
+        "logs",
+        "dataframes",
+        "tensors",
     ]
     assert "PATH" in doc["context"]["env_names"]
 

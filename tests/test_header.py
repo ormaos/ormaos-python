@@ -47,10 +47,20 @@ def test_the_header_has_a_core_and_a_python_profile(work: Workdir) -> None:
         "cwd",
         "anchor",
         "capabilities",
+        "values",
         "not_collected",
     }
-    # The capabilities that were recorded.
-    assert core["capabilities"] == ["context", "calls", "exceptions", "io"]
+    # The capabilities that were recorded; values only when asked for.
+    assert core["capabilities"] == [
+        "context",
+        "calls",
+        "exceptions",
+        "io",
+        "logs",
+        "dataframes",
+        "tensors",
+    ]
+    assert core["values"] is False
     assert core["not_collected"][0]["what"] == "values"
     # Nothing of Python in the core; the profile has it.
     profile = process["python"]
@@ -82,7 +92,15 @@ def test_the_capabilities_follow_the_options(work: Workdir) -> None:
     work.write("app.py", APP)
     work.cli("run", "--no-io", "--path", "work", "--", sys.executable, "app.py")
     _run, process = headers(work)
-    assert process["core"]["capabilities"] == ["context", "calls", "exceptions", "path"]
+    assert process["core"]["capabilities"] == [
+        "context",
+        "calls",
+        "exceptions",
+        "path",
+        "logs",
+        "dataframes",
+        "tensors",
+    ]
     assert process["python"]["path_scope"] == ["work"]
     shown = json.loads(work.cli("show", "--json").stdout)
     assert shown["context"]["processes"][0]["capabilities"] == [
@@ -90,6 +108,9 @@ def test_the_capabilities_follow_the_options(work: Workdir) -> None:
         "calls",
         "exceptions",
         "path",
+        "logs",
+        "dataframes",
+        "tensors",
     ]
 
 

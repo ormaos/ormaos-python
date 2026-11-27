@@ -12,16 +12,30 @@ from collections.abc import Callable, Hashable
 from typing import Any
 
 from ormaos.recording import Record, Recording
-from ormaos.render import code_text, io_label
+from ormaos.render import code_text, data_text, io_label
 from ormaos.show import code_version
 from ormaos.summary import display_path
-from ormaos.verbs import VERSION, Problem, _finish, _io_entry, _seconds, _status
+from ormaos.verbs import (
+    VERSION,
+    Problem,
+    _finish,
+    _io_entry,
+    _seconds,
+    _status,
+    log_entry,
+    log_key,
+)
 
 NOT_COMPARED = [
-    {"what": "values", "reason": "never recorded"},
+    {
+        "what": "values",
+        "reason": "never compared, also when a recording was made with --values",
+    },
     {
         "what": "shapes of arguments and results",
-        "reason": "only how many calls there were and how each ended is compared",
+        "reason": "only how many calls there were and how each ended is "
+        "compared; of a DataFrame, an array or a tensor also what is recorded "
+        "of it (`data`), without the smallest and the largest number",
     },
     {"what": "durations, cpu and memory", "reason": "they differ in every run"},
     {"what": "the lines of `path`", "reason": "not compared yet"},
@@ -216,6 +230,109 @@ def _io(a: Recording, b: Recording) -> tuple[list[dict[str, Any]], int]:
     return out, len(pairs)
 
 
+def _logs(a: Recording, b: Recording) -> tuple[list[dict[str, Any]], int]:
+    def described(recording: Recording) -> list[_Described]:
+        cwd = _cwd(recording)
+        out: list[_Described] = []
+        for rec in recording.logs:
+            key = log_key(rec)
+            ident = (*key[:5], display_path(str(key[5]), cwd), rec.get("fn"))
+            out.append((ident, (rec.get("line"),), rec))
+        return out
+
+    out = []
+    pairs = _match(described(a), described(b))
+    for lines_a, in_a, lines_b, in_b in pairs:
+        if _count(in_a) == _count(in_b):
+            continue
+        entry = log_entry((in_a or in_b)[0], _cwd(a if in_a else b))
+        at = entry.pop("at")
+        out.append(
+            {
+                **entry,
+                "file": at.get("file"),
+                "fn": at.get("fn"),
+                "a": _side(
+                    in_a, _count(in_a), {"line": lines_a[0] if lines_a else None}
+                ),
+                "b": _side(
+                    in_b, _count(in_b), {"line": lines_b[0] if lines_b else None}
+                ),
+            }
+        )
+    return out, len(pairs)
+
+
+def _without_range(found: Any) -> Any:
+    """What is recorded of an array, without the smallest and the largest
+    number: they differ whenever the data differs."""
+    health = found.get("health")
+    if not isinstance(health, dict):
+        return found
+    counts = {key: health.get(key) for key in ("nan", "inf")}
+    return {**found, "health": counts}
+
+
+def _data(a: Recording, b: Recording) -> tuple[list[dict[str, Any]], int]:
+    """The DataFrames, arrays and tensors at the calls: for each place (a
+    function and one of its arguments, or its result), the first call, in
+    order, where what is recorded of it is not the same."""
+
+    def described(recording: Recording) -> list[_Described]:
+        cwd = _cwd(recording)
+        out: list[_Described] = []
+        for call in recording.calls:
+            named = list(call.get("args", {}).items())
+            if "ret" in call:
+                named.append(("return", call["ret"]))
+            for name, found in named:
+                if isinstance(found, dict) and ("rows" in found or "dtype" in found):
+                    file = display_path(str(call.get("file")), cwd)
+                    record = {
+                        "addr": call["addr"],
+                        "found": _without_range(found),
+                        "name": name,
+                    }
+                    ident = (file, call.get("fn"), name)
+                    out.append((ident, (call.get("line"),), record))
+        return out
+
+    out = []
+    pairs = _match(described(a), described(b))
+    for lines_a, in_a, lines_b, in_b in pairs:
+        differing = None
+        for nth, (one, other) in enumerate(zip(in_a, in_b, strict=False), start=1):
+            if one["found"] != other["found"]:
+                differing = (nth, one, other)
+                break
+        if differing is None:
+            continue  # the same as far as both go; how many calls is in `calls`
+        nth, one, other = differing
+        some = (in_a or in_b)[0]
+        call = next(c for c in (a if in_a else b).calls if c["addr"] == some["addr"])
+        out.append(
+            {
+                "fn": call.get("fn"),
+                "file": display_path(str(call.get("file")), _cwd(a if in_a else b)),
+                "value": some["name"],
+                "a": _side(in_a, len(in_a), {"line": lines_a[0] if lines_a else None}),
+                "b": _side(in_b, len(in_b), {"line": lines_b[0] if lines_b else None}),
+                "first_difference": {
+                    "nth": nth,
+                    "a": {
+                        "address": one["addr"],
+                        "described": data_text(one["found"]),
+                    },
+                    "b": {
+                        "address": other["addr"],
+                        "described": data_text(other["found"]),
+                    },
+                },
+            }
+        )
+    return out, len(pairs)
+
+
 def _context(recording: Recording) -> dict[str, Any]:
     end = recording.end or {}
     return {
@@ -237,6 +354,7 @@ def _context(recording: Recording) -> dict[str, Any]:
         "calls": len(recording.calls),
         "exceptions": len(recording.exceptions),
         "io": _count(recording.io),
+        "logs": _count(recording.logs),
     }
 
 
@@ -343,13 +461,19 @@ def diff(a: Recording, b: Recording, limit: int = 20) -> dict[str, Any]:
         ("calls", _calls),
         ("exceptions", _exceptions),
         ("io", _io),
+        ("logs", _logs),
+        ("data", _data),
     )
     commands: list[str] = []
     for name, compare in sections:
-        missing = [r.name for r in (a, b) if name not in _capabilities(r)]
+        needs = ("dataframes", "tensors") if name == "data" else (name,)
+        missing = [
+            r.name for r in (a, b) if not any(n in _capabilities(r) for n in needs)
+        ]
         section: dict[str, Any] = {"compared": not missing}
         if missing:
-            section["reason"] = f"{name} not recorded in {' and '.join(missing)}"
+            what = "dataframes and tensors" if name == "data" else name
+            section["reason"] = f"{what} not recorded in {' and '.join(missing)}"
             section.update(
                 {"places": 0, "differ": 0, "differences": [], "not_shown": 0}
             )
@@ -364,10 +488,16 @@ def diff(a: Recording, b: Recording, limit: int = 20) -> dict[str, Any]:
                 }
             )
         doc[name] = section
-    verbs = {"calls": "tree", "exceptions": "exceptions", "io": "io"}
-    for name in ("exceptions", "calls", "io"):
+    verbs = {
+        "calls": "tree",
+        "exceptions": "exceptions",
+        "io": "io",
+        "logs": "logs",
+        "data": "tree",
+    }
+    for name in ("exceptions", "calls", "data", "io", "logs"):
         for entry in doc[name]["differences"][:2]:
-            end = entry.get("first_other_end")
+            end = entry.get("first_other_end") or entry.get("first_difference")
             firsts = (
                 [end["a"]["address"], end["b"]["address"]]
                 if end

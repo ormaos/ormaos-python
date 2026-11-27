@@ -144,6 +144,9 @@ with ormaos.record(path="read", io={io}):
         "exceptions",
         "path",
         "io",
+        "logs",
+        "dataframes",
+        "tensors",
     ]
 
     work.write("app.py", source.format(io=False))

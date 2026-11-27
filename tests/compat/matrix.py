@@ -44,6 +44,11 @@ NO_USER_LINE = Limit(
     "is counted, not recorded",
     "io with no line of user code",
 )
+LOGS_NO_USER_LINE = Limit(
+    "logging records the library asks for by itself, with no line of your "
+    "code waiting, are counted, not recorded",
+    "logs with no line of user code",
+)
 C_READS = Limit(
     "what is read from a file inside C code is not seen: the file is recorded "
     "as opened, not as read",
@@ -90,7 +95,7 @@ ROWS = (
         "`ormaos run -- python fastapi_app.py` (requests through its test client)",
         "sync and async routes and what they call, each with its thread and "
         "its asyncio task",
-        (NO_USER_LINE,),
+        (NO_USER_LINE, LOGS_NO_USER_LINE),
     ),
     Row(
         "Django",
@@ -114,8 +119,28 @@ ROWS = (
         "pandas_job.py",
         "`ormaos run -- python pandas_job.py in.csv out.csv`",
         "your functions, also when pandas calls them (`Series.apply`); the "
-        "files it opened",
+        "files it opened; of each DataFrame or Series a call of yours receives "
+        "or returns, the rows, the columns, their dtypes and nulls",
         (C_READS, C_WRITES),
+    ),
+    Row(
+        "numpy",
+        ("numpy",),
+        "numpy_job.py",
+        "`ormaos run -- python numpy_job.py`",
+        "of each array a call of yours receives or returns, the shape, the "
+        "dtype, how many NaN and inf, the smallest and the largest number; the "
+        "first call with NaN is named in `ormaos show`",
+    ),
+    Row(
+        "torch (CPU)",
+        ("torch",),
+        "torch_train.py",
+        "`ormaos run -- python torch_train.py` (a training loop on the CPU)",
+        "every step of the loop; of each tensor a call of yours receives or "
+        "returns, the shape, the dtype, the device, how many NaN and inf; the "
+        "step where the loss first is inf is named in `ormaos show`",
+        (LOGS_NO_USER_LINE,),
     ),
     Row(
         "`with ormaos.record()` in a script",

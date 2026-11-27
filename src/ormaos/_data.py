@@ -2,9 +2,12 @@
 
 A recording holds strings that the recorded program chose: the names of its
 files, functions and exception types, SQL text, the names of programs and
-hosts, the words of its command line. Whoever reads an answer of Ormaos, a
-person or a coding agent, must be able to tell those strings from what Ormaos
-itself says. A function can be named like an order; it is still only a name.
+hosts, the words of its command line, the names of its loggers and the
+templates of its log messages, the names of the columns of its DataFrames,
+and, in a recording made with values, the values themselves. Whoever reads
+an answer of Ormaos, a person or a coding agent, must be able to tell those
+strings from what Ormaos itself says. A function can be named like an
+order; it is still only a name.
 
 In text, ``data`` prints such a string as it is when it is one plain word (a
 name: letters, digits and ``_ . / - < > [ ] : + ~ @ = %``), and otherwise as a
@@ -42,13 +45,18 @@ FIELDS = frozenset(
         "fn",
         "host",
         "label",
+        "level",
+        "logger",
+        "message_value",
         "path_scope",
         "ret",
         "scheme",
         "sql",
         "table",
         "target",
+        "template",
         "type",
+        "value",
     }
 )
 # The same, for the names that mean something else in another document.
@@ -59,7 +67,16 @@ FIELDS_OF_KIND = {
 # Sentences of Ormaos that can quote text of the program. Inside them such
 # text is one plain word or a quoted string, as in the text output.
 QUOTING = frozenset(
-    {"counts", "error", "incomplete", "next_commands", "note", "reason", "what"}
+    {
+        "counts",
+        "described",
+        "error",
+        "incomplete",
+        "next_commands",
+        "note",
+        "reason",
+        "what",
+    }
 )
 
 ABOUT = (
@@ -84,6 +101,15 @@ def data(value: Any, size: int = 0) -> str:
         text = text[: size - 3] + "..."
     if _PLAIN.fullmatch(text):
         return text
+    return quote(text)
+
+
+def quote(value: Any, size: int = 0) -> str:
+    """The same, always between quotes: for a value and for the template of
+    a log message, which are never read as a name."""
+    text = str(value)
+    if size and len(text) > size:
+        text = text[: size - 3] + "..."
     quoted = json.dumps(text, ensure_ascii=False)
     if quoted.isprintable():
         return quoted

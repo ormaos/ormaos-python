@@ -16,6 +16,7 @@ def record(
     summary: bool = False,
     root: str | None = None,
     only: tuple[str, ...] | list[str] | str | None = None,
+    values: bool = False,
 ) -> "Session":
     """Record a block of code: ``with ormaos.record(): ...``.
 
@@ -30,8 +31,14 @@ def record(
 
     ``only`` records only the capabilities named, ``"calls,io"`` or
     ``["calls", "io"]``, out of ``context``, ``calls``, ``exceptions``,
-    ``path`` and ``io``; ``context`` is always recorded. A name that is not a
-    capability raises ``ValueError`` here, before the block starts.
+    ``path``, ``io``, ``logs``, ``dataframes`` and ``tensors``; ``context`` is
+    always recorded. A name that is not a capability raises ``ValueError``
+    here, before the block starts.
+
+    ``values=True`` also records values: the arguments and results of calls
+    and the messages of exceptions, cut at a size limit, with likely secrets
+    written as ``***``. Never on unless asked for: such a recording holds
+    data of the program.
     """
     from ormaos._session import Session
 
@@ -42,4 +49,6 @@ def record(
         scopes = [path] if isinstance(path, str) else list(path)
         chosen = choose(only, scopes, io)
         io = "io" in chosen
-    return Session(path=path, io=io, summary=summary, root=root, only=chosen)
+    return Session(
+        path=path, io=io, summary=summary, root=root, only=chosen, values=values
+    )

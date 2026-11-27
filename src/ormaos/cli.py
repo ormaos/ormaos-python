@@ -13,7 +13,8 @@ from ormaos._capabilities import choose
 
 _ADDRESS_HELP = (
     "`last` (the default), a recording such as r3, or an address inside one: "
-    "r3:c42 (a call), r3:e5 (an exception), r3:i7 (an io event)"
+    "r3:c42 (a call), r3:e5 (an exception), r3:i7 (an io event), "
+    "r3:l2 (a logging record)"
 )
 
 
@@ -71,6 +72,7 @@ EXAMPLES = {
     "exceptions": ("ormaos exceptions r3", "ormaos exceptions r3:e5"),
     "path": ("ormaos path r3:e5 --limit 12",),
     "io": ("ormaos io r3:c42 --kind sqlite",),
+    "logs": ("ormaos logs r3", "ormaos logs r3:c42 --dropped"),
     "diff": ("ormaos diff r3 r4",),
     "list": ("ormaos list --limit 5",),
     "status": ("ormaos status --json",),
@@ -132,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a command and record the Python processes it starts",
         usage=(
             "ormaos run [--path SCOPE] [--only CAPABILITIES] [--no-io] "
-            "[--json-out FILE] -- <command> [args...]"
+            "[--values] [--json-out FILE] -- <command> [args...]"
         ),
         description=(
             "Runs the command unchanged, records the Python processes it "
@@ -147,7 +149,17 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "record only these capabilities, separated by commas, out of: "
             + ", ".join(CAPABILITIES)
-            + " (context is always recorded; path also needs --path and calls)"
+            + " (context is always recorded; path also needs --path; path, "
+            "dataframes and tensors need calls)"
+        ),
+    )
+    run.add_argument(
+        "--values",
+        action="store_true",
+        help=(
+            "also record values: arguments and results of calls and messages "
+            "of exceptions, cut at a size limit, with likely secrets written "
+            "as ***. Never recorded without this option"
         ),
     )
     run.add_argument(
@@ -250,12 +262,33 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("sqlite", "file", "subprocess", "http"),
         help="show only this kind of I/O",
     )
+    logs = _reader(
+        commands,
+        "logs",
+        "show the logging records of an address, also the ones the level dropped",
+        "For a recording or a call: what was logged through `logging`, grouped "
+        "by level, logger, message template and the line of your code that "
+        "asked for it, with the records the level of the logger dropped. For "
+        "one record: where it was asked for. Arguments are never shown.",
+        20,
+    )
+    logs.add_argument(
+        "--level",
+        metavar="NAME",
+        help="show only this level: DEBUG, INFO, WARNING, ERROR, CRITICAL",
+    )
+    logs.add_argument(
+        "--dropped",
+        action="store_true",
+        help="show only the records the level of the logger dropped",
+    )
     diff = commands.add_parser(
         "diff",
         help="show what two recordings did differently",
         description=(
-            "Compares two recordings: the calls, the exceptions and the I/O "
-            "that one has and the other has not, or has more of. Events are "
+            "Compares two recordings: the calls, the exceptions, the I/O and "
+            "the logging records that one has and the other has not, or has "
+            "more of, and the DataFrames and tensors at the calls. Events are "
             "matched by where they are in the code (file, function, line) and "
             "by order, never by address. It says when the two ran different "
             "versions of the code. Differences are described, not judged."
@@ -458,6 +491,10 @@ def _read(args: argparse.Namespace) -> int:
             return verbs.exceptions(target, cwd, args.limit, args.offset or 0)
         if args.verb == "io":
             return verbs.io(target, cwd, args.limit, args.offset or 0, args.kind)
+        if args.verb == "logs":
+            return verbs.logs(
+                target, cwd, args.limit, args.offset or 0, args.level, args.dropped
+            )
         return verbs.path(target, cwd, args.limit, args.offset)
 
     return _answer(build, args.json)
@@ -507,8 +544,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             path=args.path,
             io=not args.no_io and (only is None or "io" in only),
             only=only,
+            values=args.values,
         )
-    if args.verb in ("show", "tree", "exceptions", "path", "io"):
+    if args.verb in ("show", "tree", "exceptions", "path", "io", "logs"):
         return _read(args)
     if args.verb == "diff":
         return _diff(args)

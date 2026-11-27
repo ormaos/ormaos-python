@@ -314,9 +314,11 @@ def test_diff_of_two_runs_of_the_same_code_is_nearly_empty(
     for name in ("calls", "exceptions", "io"):
         assert doc[name]["compared"] and doc[name]["places"] > 0
         assert doc[name]["differences"] == [], doc[name]["differences"]
+    for name in ("logs", "data"):
+        assert doc[name]["compared"] and doc[name]["differences"] == []
     assert doc["not_collected"]["only_a"] == doc["not_collected"]["only_b"] == []
     # Two lines for the recordings, one per kind, what is not compared, `next:`.
-    assert len(demo.say("diff", "r1", "r2")) == 8
+    assert len(demo.say("diff", "r1", "r2")) == 10
 
 
 def test_diff_before_and_after_the_fix_shows_what_changed(demo: Demo) -> None:
@@ -439,3 +441,23 @@ def test_no_value_of_the_demo_reaches_the_recording(demo: Demo, source: str) -> 
             assert value not in content, f"{value!r} found in {file.name}"
     for value in values:
         assert value not in result.stderr
+
+
+def test_the_io_of_the_demo_is_the_same_whatever_else_is_recorded(demo: Demo) -> None:
+    counts = []
+    for options in ((), ("--only", "context,io"), ("--only", "calls,io")):
+        demo.reset()
+        assert demo.recorded(options=options).returncode == 0
+        counts.append(
+            (demo.ask("show")["counts"]["io"], demo.ask("io", "last")["by_kind"])
+        )
+    assert counts[0][0] > 100
+    assert counts[1] == counts[0] and counts[2] == counts[0]
+
+    # A second run on the stock the first run left does less I/O: the orders
+    # are applied already. That is the state of the demo, not what is recorded.
+    again = []
+    for options in ((), ("--only", "context,io")):
+        assert demo.recorded(options=options).returncode == 0
+        again.append(demo.ask("show")["counts"]["io"])
+    assert again[0] == again[1] < counts[0][0]

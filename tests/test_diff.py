@@ -69,10 +69,11 @@ def test_two_runs_of_the_same_code_have_nothing_to_show(work: Workdir) -> None:
     text = work.cli("diff", "r1", "r2")
     assert text.stderr == ""
     lines = text.stdout.splitlines()
-    assert len(lines) == 8
-    assert [ln.split(":")[0] for ln in lines[3:6]] == ["calls", "exceptions", "io"]
-    assert all("the same in both" in ln for ln in lines[3:6])
-    assert lines[6].startswith("not compared: values, ")
+    assert len(lines) == 10
+    kinds = ["calls", "exceptions", "io", "logs", "data"]
+    assert [ln.split(":")[0] for ln in lines[3:8]] == kinds
+    assert all("the same in both" in ln for ln in lines[3:8])
+    assert lines[8].startswith("not compared: values, ")
 
 
 def test_what_one_run_did_and_the_other_did_not(work: Workdir) -> None:

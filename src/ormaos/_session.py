@@ -15,6 +15,7 @@ from types import TracebackType
 from typing import Any, Literal
 
 from ormaos._capabilities import ENV as _ONLY
+from ormaos._capabilities import VALUES_ENV as _VALUES
 
 _ENV = ("ORMAOS_DIR", "ORMAOS_PATH", "ORMAOS_IO")
 # The one thing a block changes in the program it records. It is said in
@@ -40,10 +41,12 @@ class Session:
         summary: bool = False,
         root: str | None = None,
         only: list[str] | None = None,
+        values: bool = False,
     ) -> None:
         self._scopes = [path] if isinstance(path, str) else list(path)
         self._only = only  # the capabilities to record, already checked
         self._io = io
+        self._values = values
         self._summary = summary
         self._root = root
         self._recorder: Any = None
@@ -97,15 +100,24 @@ class Session:
             "record",
             _git.from_files(self._cwd),
             self._only,
+            self._values,
         )
         append(run_file, header)
         note = dict(ENVIRONMENT_NOTE)
         names: tuple[str, ...] = _ENV
-        if self._only is not None:
-            # One more variable carries the choice of capabilities.
-            names = (*_ENV, _ONLY)
+        # One more variable carries the choice of capabilities, and one that
+        # values were asked for.
+        more = [
+            name
+            for name, used in ((_ONLY, self._only is not None), (_VALUES, self._values))
+            if used
+        ]
+        if more:
+            names = (*_ENV, *more)
+            listed = ["ORMAOS_PATH", "ORMAOS_IO", *more]
             note["reason"] = note["reason"].replace(
-                "ORMAOS_PATH and ORMAOS_IO", f"ORMAOS_PATH, ORMAOS_IO and {_ONLY}"
+                "ORMAOS_PATH and ORMAOS_IO",
+                ", ".join(listed[:-1]) + f" and {listed[-1]}",
             )
         append(run_file, {"k": "not_collected", **note})
         # The Python processes started inside the block find the recording
@@ -114,6 +126,8 @@ class Session:
         self._env = {name: os.environ.get(name) for name in names}
         if self._only is not None:
             os.environ[_ONLY] = ",".join(self._only)
+        if self._values:
+            os.environ[_VALUES] = "1"
         os.environ["ORMAOS_DIR"] = directory
         os.environ["ORMAOS_PATH"] = ",".join(self._scopes)
         os.environ["ORMAOS_IO"] = "1" if self._io else "0"
@@ -125,6 +139,7 @@ class Session:
             io=self._io,
             started_by="record",
             capabilities=self._only,
+            values=self._values,
         )
         recorder.start()
         self._recorder = recorder

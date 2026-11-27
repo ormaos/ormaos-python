@@ -94,6 +94,11 @@ def test_only_context_records_the_processes_and_nothing_inside(work: Workdir) ->
         "uncaught": 0,
         "taken_by_interpreter": 0,
         "io": 0,
+        "logs": 0,
+        "logs_dropped": 0,
+        "dataframes": 0,
+        "tensors": 0,
+        "tensors_nonfinite": 0,
     }
     assert {"calls", "exceptions", "io"} <= set(always(doc))
 
@@ -226,7 +231,7 @@ def test_record_only_rejects_an_unknown_name_before_the_block(work: Workdir) -> 
     result = work.plain(sys.executable, "block.py")
     assert result.returncode == 0 and result.stdout.splitlines() == [
         "unknown capability 'nope': the capabilities are context, calls, "
-        "exceptions, path, io",
+        "exceptions, path, io, logs, dataframes, tensors",
         "`io` was asked for and turned off (--no-io, io=False)",
     ]
     assert not (work.path / ".ormaos").exists()
@@ -255,3 +260,67 @@ def test_unknown_names_in_the_environment_do_not_stop_the_program(
     assert note["reason"] == (
         "1 of the names in ORMAOS_CAPABILITIES are not capabilities and were not used"
     )
+
+
+IO_APP = """\
+import sqlite3
+import subprocess
+import sys
+
+
+def store(db, n):
+    db.execute("INSERT INTO t VALUES (?)", (n,))
+    try:
+        return db.execute("SELECT n FROM t WHERE n = ?", (n,)).fetchone()[0] // n
+    except ZeroDivisionError:
+        return None
+
+
+def main():
+    db = sqlite3.connect("app.db")
+    db.execute("CREATE TABLE IF NOT EXISTS t (n)")
+    db.execute("DELETE FROM t")
+    for n in range(5):
+        store(db, n)
+    db.commit()
+    with open("out.txt", "w") as out:
+        out.write("x")
+    with open("out.txt") as back:
+        back.read()
+    subprocess.run([sys.executable, "-c", "pass"], check=True)
+
+
+main()
+print("done")
+"""
+
+CAPABILITY_SETS = (
+    (),
+    ("--only", "context,io"),
+    ("--only", "io"),
+    ("--only", "calls,io"),
+    ("--only", "exceptions,io"),
+    ("--only", "io,logs"),
+    ("--only", "calls,io,dataframes,tensors"),
+    ("--values",),
+)
+
+
+def test_the_io_events_are_the_same_whatever_else_is_recorded(work: Workdir) -> None:
+    work.write("app.py", IO_APP)
+    found = []
+    for options in CAPABILITY_SETS:
+        result = work.cli("run", *options, "--", sys.executable, "app.py")
+        assert result.returncode == 0 and result.stdout == "done\n"
+        io = json.loads(work.cli("io", "last", "--json", "--limit", "100").stdout)
+        assert io["not_shown"] == 0
+        groups = sorted(
+            (g["io_kind"], g["op"], g["at"]["line"], g["at"]["fn"], g["count"])
+            for g in io["groups"]
+        )
+        show = json.loads(work.cli("show", "--json").stdout)
+        found.append((show["counts"]["io"], io["by_kind"], groups))
+    # The same events, from the same lines, the same number of times.
+    assert found[0][0] > 15 and set(found[0][1]) == {"sqlite", "file", "subprocess"}
+    for options, other in zip(CAPABILITY_SETS[1:], found[1:], strict=True):
+        assert other == found[0], options

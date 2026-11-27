@@ -197,6 +197,27 @@ def _code_notes(code: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"what": what, "reason": code["not_read"], "about": "code"}]
 
 
+def values_recorded(recording: Recording) -> dict[str, Any]:
+    """Whether the recording was made with values, and with what limits: as
+    its headers say."""
+    for proc in recording.processes:
+        said = proc.header.get("values")
+        if isinstance(said, dict) and said.get("recorded"):
+            return dict(said)
+    return {"recorded": recording.values or recording.header.get("values") is True}
+
+
+def _nonfinite(recording: Recording, cwd: str) -> list[dict[str, Any]]:
+    """The first calls that received or returned an array or a tensor with
+    NaN or inf."""
+    found = [entry for proc in recording.processes for entry in proc.nonfinite]
+    return [
+        {"address": entry.get("addr"), **_where(entry, cwd), "args": entry["values"]}
+        for entry in found[:MAX_ADDRESSES]
+        if entry.get("addr")
+    ]
+
+
 def document(recording: Recording, cwd: str = "", full: bool = False) -> dict[str, Any]:
     header = recording.header
     end = recording.end or {}
@@ -236,6 +257,13 @@ def document(recording: Recording, cwd: str = "", full: bool = False) -> dict[st
     if io_groups:
         following.append(io_groups[0]["first"])
         commands.append(f"ormaos io {io_groups[0]['first']}")
+    logs_by_level = recording.log_counts
+    if logs_by_level:
+        commands.append(f"ormaos logs {recording.name}")
+    nonfinite = _nonfinite(recording, cwd)
+    if nonfinite:
+        following.append(nonfinite[0]["address"])
+        commands.append(f"ormaos tree {nonfinite[0]['address']}")
     doc = {
         "kind": "show",
         "version": VERSION,
@@ -253,6 +281,7 @@ def document(recording: Recording, cwd: str = "", full: bool = False) -> dict[st
             "started": header.get("started"),
             "git": code,
             "only": header.get("only"),
+            "values": values_recorded(recording),
             "exit_code": end.get("exit_code"),
             "signal": end.get("signal"),
             "duration_s": _seconds(end.get("dur")),
@@ -271,6 +300,11 @@ def document(recording: Recording, cwd: str = "", full: bool = False) -> dict[st
                 1 for exc in exceptions if exc.get("end") == TAKEN
             ),
             "io": sum(io_by_kind.values()),
+            "logs": sum(logs_by_level.values()),
+            "logs_dropped": recording.log_dropped,
+            "dataframes": recording.data_count("dataframes"),
+            "tensors": recording.data_count("tensors"),
+            "tensors_nonfinite": recording.data_count("tensors_nonfinite"),
         },
         "taken_by_interpreter": {
             "counts": taken_counts(exceptions),
@@ -282,6 +316,8 @@ def document(recording: Recording, cwd: str = "", full: bool = False) -> dict[st
         "io": io_by_kind,
         "io_repeated": io_groups,
         "io_repeated_not_shown": io_groups_not_shown,
+        "logs": logs_by_level,
+        "tensors_nonfinite": nonfinite,
         "swallowed": [_swallowed(group, cwd) for group in groups[:MAX_GROUPS]],
         "swallowed_groups_not_shown": max(0, len(groups) - MAX_GROUPS),
         "uncaught": [

@@ -16,7 +16,7 @@ from types import FrameType
 from typing import Any
 
 from ormaos import __version__, _git
-from ormaos._capabilities import ENV
+from ormaos._capabilities import ENV, VALUES_ENV
 from ormaos._command import shape_command
 from ormaos.recording import FORMAT, ROOT, load, recording_numbers
 from ormaos.render import paint, use_color
@@ -60,11 +60,12 @@ def run_header(
     mode: str,
     git: dict[str, Any] | None = None,
     only: list[str] | None = None,
+    values: bool = False,
 ) -> dict[str, Any]:
     """The first line of ``run.jsonl``. ``mode`` is ``run`` for ``ormaos run``
     and ``record`` for ``with ormaos.record():``. ``git`` is the version of
     the code, read before the program starts; ``only`` the capabilities that
-    were asked for, when some were."""
+    were asked for, when some were; ``values`` whether values were asked for."""
     return {
         "format": FORMAT,
         "kind": "run",
@@ -78,6 +79,7 @@ def run_header(
             "platform": sys.platform,
             "git": git,
             "only": only,
+            "values": values,
             "anchor": {"t": 0, "unix": time.time(), "clock": "monotonic, nanoseconds"},
         },
     }
@@ -146,12 +148,18 @@ def run(
     path: Sequence[str] = (),
     io: bool = True,
     only: list[str] | None = None,
+    values: bool = False,
 ) -> int:
-    """``only``: the capabilities to record, already checked (`choose`)."""
+    """``only``: the capabilities to record, already checked (`choose`).
+    ``values``: also record values (never unless asked for)."""
     cwd = os.getcwd()
     env = dict(os.environ)
     env.pop("ORMAOS_DIR", None)
     env.pop(ENV, None)
+    # Values are recorded only when this command was given --values.
+    env.pop(VALUES_ENV, None)
+    if values:
+        env[VALUES_ENV] = "1"
     if only is not None:
         env[ENV] = ",".join(only)
     if path:
@@ -166,7 +174,13 @@ def run(
         # Names, never values: see `_command`.
         # The version of the code is read here, before the command starts.
         header = run_header(
-            shape_command(command), cwd, sorted(env), "run", _git.read(cwd), only
+            shape_command(command),
+            cwd,
+            sorted(env),
+            "run",
+            _git.read(cwd),
+            only,
+            values,
         )
         append(run_file, header)
         env["ORMAOS_DIR"] = directory

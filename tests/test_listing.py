@@ -94,8 +94,8 @@ def test_status(work: Workdir) -> None:
         "this Python can record: yes; starts by itself under `run`: yes",
         "this command is not running inside a recording",
         "limits when recording, per process: 200000 calls, 50000 exceptions, "
-        "200000 lines, 100000 io events (ORMAOS_MAX_CALLS, ORMAOS_MAX_EXCEPTIONS, "
-        "ORMAOS_MAX_LINES, ORMAOS_MAX_IO)",
+        "200000 lines, 100000 io events, 50000 logging records (ORMAOS_MAX_CALLS, "
+        "ORMAOS_MAX_EXCEPTIONS, ORMAOS_MAX_LINES, ORMAOS_MAX_IO, ORMAOS_MAX_LOGS)",
         "space: .ormaos uses 0 bytes; ormaos sets no limit on the folder and "
         "deletes nothing",
         "no recordings in .ormaos",

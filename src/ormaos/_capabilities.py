@@ -4,12 +4,33 @@
 the capabilities named. ``context`` is always recorded. The choice reaches
 the Python processes of the recording in the environment variable
 ``ORMAOS_CAPABILITIES``.
+
+``values`` is not one of these names: recording values is asked for apart,
+with ``ormaos run --values`` or ``ormaos.record(values=True)``, and is never
+on otherwise (``ORMAOS_VALUES`` carries it to the processes).
 """
 
 from collections.abc import Iterable, Sequence
 
-NAMES = ("context", "calls", "exceptions", "path", "io")
+NAMES = (
+    "context",
+    "calls",
+    "exceptions",
+    "path",
+    "io",
+    "logs",
+    "dataframes",
+    "tensors",
+)
 ENV = "ORMAOS_CAPABILITIES"
+VALUES_ENV = "ORMAOS_VALUES"
+# What is described at a call: without the calls there is no place for it.
+NEED_CALLS = {
+    "path": "the lines are kept with the call that ran them",
+    "dataframes": "a DataFrame is described at the call that receives or returns it",
+    "tensors": "an array or a tensor is described at the call that receives or "
+    "returns it",
+}
 
 
 def split(only: str | Iterable[str]) -> tuple[list[str], list[str]]:
@@ -27,6 +48,11 @@ def choose(only: str | Iterable[str], path: Sequence[str], io: bool) -> list[str
     ``ValueError`` with a message that says what to write instead."""
     known, unknown = split(only)
     names = ", ".join(NAMES)
+    if "values" in unknown:
+        raise ValueError(
+            "`values` is not chosen with --only: values are recorded only when "
+            "asked for with --values (values=True)"
+        )
     if unknown:
         raise ValueError(
             f"unknown capability {', '.join(repr(word) for word in unknown)}: "
@@ -34,10 +60,9 @@ def choose(only: str | Iterable[str], path: Sequence[str], io: bool) -> list[str
         )
     if not known:
         raise ValueError(f"no capability given: the capabilities are {names}")
-    if "path" in known and "calls" not in known:
-        raise ValueError(
-            "`path` needs `calls`: the lines are kept with the call that ran them"
-        )
+    for name, why in NEED_CALLS.items():
+        if name in known and "calls" not in known:
+            raise ValueError(f"`{name}` needs `calls`: {why}")
     if "path" in known and not path:
         raise ValueError("`path` needs a scope: give one with --path (path=...)")
     if path and "path" not in known:

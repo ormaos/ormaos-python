@@ -37,8 +37,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           cache-dependency-glob: ormaos-python/uv.lock
+      # With pandas, numpy and torch (CPU): the `data` dependency group, so
+      # that the tests of dataframes and tensors run on every Python version.
       - name: Install
-        run: uv sync --locked
+        run: uv sync --locked --group data
       - name: Format
         run: uv run ruff format --check .
       - name: Lint
@@ -46,9 +48,10 @@ jobs:
       - name: Types
         run: uv run mypy --strict src
       - name: Tests
-        run: uv run pytest
+        run: uv run --group data pytest
         env:
           ORMAOS_DEMO_REQUIRED: "1"
+          ORMAOS_DATA_REQUIRED: "1"
       # The way a user installs it: a built package of this checkout (not a
       # published one) inside the environment of the demo app.
       - name: Install this checkout into the demo's environment
