@@ -376,6 +376,24 @@ def _plain_attribute(obj: object, name: str) -> object:
         return None
 
 
+_fork_hooked = False
+
+
+def _after_fork_hook() -> None:
+    recorder = ACTIVE
+    if recorder is not None:
+        recorder._after_fork()
+
+
+def _hook_fork() -> None:
+    """One at-fork hook per process: it cannot be removed, so it is never
+    registered twice. It reaches the recorder that is recording now."""
+    global _fork_hooked
+    if not _fork_hooked and hasattr(os, "register_at_fork"):
+        os.register_at_fork(after_in_child=_after_fork_hook)
+        _fork_hooked = True
+
+
 class Recorder:
     def __init__(
         self,
@@ -513,8 +531,7 @@ class Recorder:
             self._open(forked=False)
             ACTIVE = self
             atexit.register(self.finish)
-            if hasattr(os, "register_at_fork"):
-                os.register_at_fork(after_in_child=self._after_fork)
+            _hook_fork()
             if self._unknown_capabilities:
                 self._note(
                     "the choice of capabilities",

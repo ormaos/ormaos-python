@@ -119,6 +119,65 @@ with ormaos.record(summary=True):
     assert [node["fn"] for node in two["nodes"]] == ["two"]
 
 
+def test_many_blocks_leave_one_hook_and_no_recorder_behind(work: Workdir) -> None:
+    # An audit hook and an at-fork hook cannot be removed: a block must not
+    # add one of its own, or the program gets slower with every block.
+    source = """\
+import gc
+import os
+import sys
+
+added = {"audit": 0, "fork": 0}
+real_audit, real_fork = sys.addaudithook, os.register_at_fork
+
+def count_audit(hook):
+    added["audit"] += 1
+    real_audit(hook)
+
+def count_fork(**hooks):
+    added["fork"] += 1
+    real_fork(**hooks)
+
+sys.addaudithook, os.register_at_fork = count_audit, count_fork
+
+import ormaos
+
+def work():
+    with open(__file__) as handle:
+        return len(handle.read())
+
+with ormaos.record():
+    work()
+first = dict(added)
+for _ in range(19):
+    with ormaos.record():
+        work()
+
+from ormaos._recorder import Recorder
+
+gc.collect()
+alive = sum(1 for obj in gc.get_objects() if type(obj) is Recorder)
+print(first["audit"], added["audit"] - first["audit"], added["fork"] - first["fork"])
+print(alive)
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+os.waitpid(pid, 0)
+"""
+    work.write("app.py", source)
+    result = work.plain(sys.executable, "app.py")
+
+    assert result.returncode == 0 and result.stderr == ""
+    # One audit hook with the first block, none after it; no recorder kept.
+    assert result.stdout == "1 0 0\n0\n"
+    listed = json.loads(work.cli("list", "--json").stdout)
+    assert listed["total"] == 20
+    # Every block still recorded its own I/O.
+    for name in ("r1", "r20"):
+        doc = json.loads(work.cli("io", name, "--json").stdout)
+        assert doc["total"] == 2, doc
+
+
 def test_path_and_io_options(work: Workdir) -> None:
     work.write("data.txt", "x\n")
     source = """\

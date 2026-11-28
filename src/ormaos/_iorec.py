@@ -433,11 +433,37 @@ class _Tracer:
         return object.__repr__(self) if prev is None else repr(prev)
 
 
+# One audit hook per process, added the first time I/O is recorded: an audit
+# hook cannot be removed, so it is never added twice. It hands the event to
+# the recorder that is recording now, and does nothing when none is.
+_current: "IoRecorder | None" = None
+_hooked = False
+
+
+def _audit_hook(event: str, args: Any) -> None:
+    io = _current
+    if io is None or not io._on:
+        return
+    handler = io._handlers.get(event)
+    if handler is None:
+        return
+    try:
+        ident = _thread.get_ident()
+        if io._rec._owner == ident or io._probing == ident:
+            return  # this thread is in the middle of writing the recording
+        try:
+            frame = sys._getframe(1)
+        except ValueError:
+            return  # no Python code is running: the interpreter itself
+        handler(args, frame)
+    except Exception as err:
+        io._rec._fail(err)
+
+
 class IoRecorder:
     def __init__(self, recorder: Any) -> None:
         self._rec = recorder
         self._on = False
-        self._hooked = False
         self._ids = itertools.count(1)
         self._count = 0
         self._max = _int_env("ORMAOS_MAX_IO", 100_000)
@@ -498,16 +524,19 @@ class IoRecorder:
         _mon.register_callback(tool, _EV.CALL, self._call)
         _mon.register_callback(tool, _EV.C_RETURN, self._c_return)
         _mon.register_callback(tool, _EV.C_RAISE, self._c_raise)
-        if not self._hooked:
-            # An audit hook cannot be removed: when recording stops, it stays
-            # and does nothing.
-            sys.addaudithook(self._audit)
-            self._hooked = True
+        global _current, _hooked
+        _current = self
+        if not _hooked:
+            sys.addaudithook(_audit_hook)
+            _hooked = True
         self._on = True
         return int(_EV.CALL)
 
     def stop(self, tool: int) -> None:
+        global _current
         self._on = False
+        if _current is self:
+            _current = None
         _mon.register_callback(tool, _EV.CALL, None)
         _mon.register_callback(tool, _EV.C_RETURN, None)
         _mon.register_callback(tool, _EV.C_RAISE, None)
@@ -737,24 +766,6 @@ class IoRecorder:
 
     def _fs(self, args: Any, frame: FrameType) -> None:
         self._gap("fs", frame)
-
-    def _audit(self, event: str, args: Any) -> None:
-        if not self._on:
-            return
-        handler = self._handlers.get(event)
-        if handler is None:
-            return
-        try:
-            ident = _thread.get_ident()
-            if self._rec._owner == ident or self._probing == ident:
-                return  # this thread is in the middle of writing the recording
-            try:
-                frame = sys._getframe(1)
-            except ValueError:
-                return  # no Python code is running: the interpreter itself
-            handler(args, frame)
-        except Exception as err:
-            self._rec._fail(err)
 
     def count(self) -> int:
         return self._count
