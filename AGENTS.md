@@ -45,3 +45,9 @@ Public, Apache 2.0. The demo app lives in the sibling repository `ormaos-example
 - Small commits in English, imperative mood ("Add swallowed exception detection").
 - Never `push --force`, never rewrite `main`, never publish anywhere (PyPI, releases), never delete outside the repository.
 - Keep `README.md` current.
+
+## Done means documented
+
+- A change is done only when every document it affects is updated in the same push: this repository's `README.md` and `AGENTS.md`, and the pages of https://docs.ormaos.com that describe it.
+- The docs live in `ormaos/docs` (`content/`). For a change here, the docs need `sources.json` bumped to the new commit and `python3 scripts/generate.py` run, then `python3 scripts/generate.py --check`.
+- When the doc to update is in another repository than the one being changed, the report of the session says which page needs which change.
