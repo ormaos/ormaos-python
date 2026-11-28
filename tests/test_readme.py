@@ -4,8 +4,10 @@ The demo `order-sync` is run the way the README shows: a virtual environment
 in `.venv` with ormaos in it, `./reset.sh`, then `.venv/bin/ormaos run`. Every
 example block of the README that starts with `$ ormaos ...` and reads one of
 the demo's recordings is run, and its output must be the one in the README,
-except for durations, which the README writes as `…`, and the time of day of
-`ormaos list`.
+except for durations, which the README writes as `…`, the time of day of
+`ormaos list`, and the git commit of `ormaos diff`. The README's reader runs
+the demo inside the repository they cloned, so the copy the test runs is made
+a git repository too.
 
 The examples are the output on Python 3.14 (each version builds the demo's
 dataclass with its own number of calls), so the test runs only there. The demo
@@ -30,11 +32,11 @@ DEMO_DIR = Path(
 )
 DEMO_PYTHON = os.environ.get("ORMAOS_DEMO_PYTHON") or sys.executable
 
-# The three commands of "The demo in 3 commands"; the test runs the last one.
+# The three commands of "Try it in a minute"; the test runs the last one.
 RUN = "./reset.sh && .venv/bin/ormaos run -- .venv/bin/python job.py"
-# The other recordings the examples read: r2 with lines, r3 after a fix.
+# The other recordings the examples read: r2 with lines, r3 after a change.
 RUN_WITH_PATH = "ormaos run --path job.py:sync_orders -- python job.py"
-FIX = ('sku=row["sku"],', 'sku=row["sku"].strip().upper(),')
+CHANGE = ('sku=row["sku"],', 'sku=row["sku"].strip().upper(),')
 
 # The example blocks, by the recordings that must exist when each one is run.
 AFTER_R1 = [
@@ -48,13 +50,15 @@ AFTER_R2 = ["ormaos path r2:e1 --limit 12"]
 AFTER_R3 = ["ormaos diff r1 r3"]
 # Example blocks that show a program other than the demo.
 OTHER_PROGRAMS = {
-    "ormaos run -- python job.py --token abc --mode=fast",
+    "ormaos run -- python send.py --token abc --mode=fast",
     "ormaos exceptions r1",
 }
 
 # A duration in the README: `…` and its unit. The real one may be in any unit.
 DURATION = re.compile("…(?:us|ms|s)?(?![A-Za-z])")
 WHEN = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+# The commit of the demo's repository: the one the reader cloned.
+COMMIT = re.compile(r"git commit [0-9a-f]{10}\b")
 
 
 def blocks() -> list[list[str]]:
@@ -87,7 +91,9 @@ def matches(expected: list[str], real: list[str]) -> bool:
         return False
     for want, got in zip(expected, real, strict=True):
         text = DURATION.sub("DURATION", WHEN.sub("WHEN", want))
+        text = COMMIT.sub("GITHASH", text)
         pattern = re.escape(text).replace("DURATION", "[0-9.]+(?:us|ms|s)")
+        pattern = pattern.replace("GITHASH", COMMIT.pattern)
         if not re.fullmatch(pattern.replace("WHEN", WHEN.pattern), got):
             return False
     return True
@@ -102,6 +108,9 @@ def test_a_duration_of_the_readme_matches_a_real_one_in_any_unit() -> None:
     )
     assert not matches(want, [want[0].replace("…us", "fast")])
     assert not matches(want, [want[0].replace("calls below: 3", "calls below: 4")])
+    code = "code: the same git commit dad9ed93a2, and 1 file changed in r3"
+    assert matches([code], [code.replace("dad9ed93a2", "0123456789")])
+    assert not matches([code], [code.replace("dad9ed93a2", "not read")])
 
 
 def same(expected: list[str], real: list[str], what: str) -> None:
@@ -165,6 +174,19 @@ def make_venv(target: Path) -> None:
     script.chmod(0o755)
 
 
+def make_repository(target: Path) -> None:
+    """The copy as a git repository with one commit and nothing uncommitted,
+    like the clone of the README; what the demo makes is ignored, as there."""
+    (target / ".gitignore").write_text(".ormaos/\n.venv/\ndata/\n__pycache__/\n")
+    who = ["-c", "user.name=test", "-c", "user.email=test@example.com"]
+    for command in (
+        ["init", "-q"],
+        ["add", "-A"],
+        [*who, "commit", "-q", "-m", "the demo"],
+    ):
+        subprocess.run(["git", *command], cwd=target, check=True, env=clean_env())
+
+
 def demo_python_version() -> tuple[int, int]:
     ask = "import sys; print(*sys.version_info[:2])"
     done = subprocess.run(
@@ -186,6 +208,7 @@ def demo(tmp_path: Path) -> Demo:
     target = tmp_path / "order-sync"
     ignore = shutil.ignore_patterns(".venv", "data", ".ormaos", "__pycache__")
     shutil.copytree(DEMO_DIR, target, ignore=ignore)
+    make_repository(target)
     make_venv(target / ".venv")
     return Demo(target)
 
@@ -193,22 +216,23 @@ def demo(tmp_path: Path) -> Demo:
 def test_the_readme_lists_the_examples_this_test_runs() -> None:
     """A new or renamed example block fails here instead of going unchecked."""
     text = README.read_text("utf-8")
-    assert RUN in text and RUN_WITH_PATH in text and FIX[1] in text
+    assert RUN in text and RUN_WITH_PATH in text and CHANGE[1] in text
     demo_examples = {c for c in examples() if c not in OTHER_PROGRAMS}
     assert demo_examples == {*AFTER_R1, *AFTER_R2, *AFTER_R3}
 
 
 def test_the_example_outputs_of_the_readme_are_the_real_output(demo: Demo) -> None:
     shown = examples()
-    # The summary after the third command: the job's output, then the summary.
-    (summary,) = [b for b in blocks() if b and b[0] == "sync finished: OK"]
-    # The block shows what `ormaos run` prints, after what `./reset.sh` printed.
+    # What the third command prints: the two lines of `./reset.sh`, the job's
+    # output, then the summary.
+    (printed,) = [b for b in blocks() if b and b[0].startswith("inventory: ")]
     reset, run = RUN.split(" && ")
-    assert demo.shell(reset).returncode == 0
+    prepared = demo.shell(reset)
+    assert prepared.returncode == 0 and prepared.stderr == ""
     done = demo.shell(run)
     assert done.returncode == 0, done.stderr
-    real = done.stdout.splitlines() + done.stderr.splitlines()
-    same(summary, real, run)
+    real = prepared.stdout.splitlines() + done.stdout.splitlines()
+    same(printed, real + done.stderr.splitlines(), RUN)
     for command in AFTER_R1:
         demo.example(command, shown[command])
 
@@ -220,8 +244,8 @@ def test_the_example_outputs_of_the_readme_are_the_real_output(demo: Demo) -> No
 
     parse = demo.path / "parse.py"
     source = parse.read_text("utf-8")
-    assert source.count(FIX[0]) == 1
-    parse.write_text(source.replace(*FIX), encoding="utf-8")
+    assert source.count(CHANGE[0]) == 1
+    parse.write_text(source.replace(*CHANGE), encoding="utf-8")
     assert demo.shell(RUN).returncode == 0
     for command in AFTER_R3:
         demo.example(command, shown[command])

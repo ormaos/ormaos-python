@@ -1,6 +1,62 @@
 # ormaos
 
-Ormaos records and shows what actually happened inside your Python execution — the runtime context for your agent and for you.
+Ormaos records and shows what happened inside your Python execution — the runtime context for your agent and for you.
+
+A nightly inventory sync prints `sync finished: OK` while 6 of 36 orders were skipped by a caught exception.
+Whoever maintains it, a person or a coding agent, has only the code.
+
+[Docs](https://docs.ormaos.com) · [Demo](https://ormaos.com/demo/) · [Benchmarks](https://ormaos.com/benchmarks/) · [Examples](https://github.com/ormaos/ormaos-examples)
+
+## Try it in a minute
+
+[`order-sync`](https://github.com/ormaos/ormaos-examples/tree/main/order-sync) is that sync: a job that applies orders to an inventory. Python 3.12 or newer.
+
+```bash
+git clone https://github.com/ormaos/ormaos-examples && cd ormaos-examples/order-sync
+python3 -m venv .venv && .venv/bin/pip install git+https://github.com/ormaos/ormaos-python
+./reset.sh && .venv/bin/ormaos run -- .venv/bin/python job.py
+```
+
+The first two commands print what `git` and `pip` print. The third prints this (`…` stands for the duration of the run):
+
+```
+inventory: 8 items loaded into data/inventory.db
+reset: data/orders.csv restored
+sync finished: OK
+ormaos: r1 exit 0 in …s: 1 Python process, 322 calls, 7 exceptions (6 swallowed), 182 io
+ormaos: swallowed 6x validate.SkuFormatError at job.py:57, raised at validate.py:24 [r1:e1]
+ormaos: not collected: io: reads of the 1 file opened at fetch.py:26: opened for reading, and no `read` call by Python code was seen on a file of that name: if it was read, that was inside C code (a file that is iterated, `for line in f`, `csv.reader`)
+ormaos: saved in .ormaos/r1, next: ormaos exceptions r1:e1 | ormaos tree r1:c1
+```
+
+Two lines from `reset.sh`, then the job's own output, unchanged, then at most 5 lines from Ormaos on stderr, each starting with `ormaos:`.
+
+## Measured
+
+In knows2, with an Ormaos recording (`ormaos`) the agent answered 202 of 213 questions right, over its 27 runs; with only the folder (`none`), 147 of 213. The runs, the method and every other number: [ormaos.com/benchmarks](https://ormaos.com/benchmarks/).
+
+## How it works
+
+- **Calls and exceptions** come from `sys.monitoring` (PEP 669, Python 3.12): an event when a function of your code starts, returns or raises, and when an exception is handled.
+- **I/O** comes from Python's audit hooks (files, subprocesses, `sqlite3.connect`, HTTP requests) and from `sys.monitoring` (`read`, `write`, the status of a response). Nothing of your program is wrapped or replaced.
+- **Child processes** are in the same recording: a `.pth` file that comes with the package starts the recorder in every Python process that finds `ORMAOS_DIR` in its environment.
+- **Fail-open**: every callback is guarded. On an internal error, recording stops, the reason is written to the recording, and your program runs on unchanged.
+- **Nothing leaves the machine**: the recording is JSON lines in `.ormaos/`, with shapes and not values. No AI, no network, no telemetry; only the Python standard library.
+
+```mermaid
+flowchart LR
+    run["ormaos run -- python job.py"] -->|"sets ORMAOS_DIR and starts the command"| prog["your program, unchanged"]
+    pth["ormaos.pth"] -->|"starts the recorder in each Python process"| rec
+    prog -->|"sys.monitoring: calls, exceptions"| rec["recorder, fail-open"]
+    prog -->|"audit hooks and sys.monitoring: I/O"| rec
+    prog -->|"starts"| child["child Python processes"]
+    child --> rec
+    rec -->|"JSON lines"| disk[".ormaos/r1/ on your disk, nowhere else"]
+    disk --> cli["ormaos show, exceptions, tree, io, logs, diff"]
+    cli --> reader["you and your coding agent"]
+```
+
+## What Ormaos is
 
 You put `ormaos run --` in front of a command. The program runs unchanged, and a recording of what it did is saved next to it: the calls of your code, every exception (also the ones that were caught and never seen), the I/O, the logging records (also the ones the level dropped), what each DataFrame and tensor looked like, and what could not be recorded. A small command line reads the recording, one short answer at a time.
 
@@ -16,25 +72,7 @@ Python 3.12 or newer. Ormaos must be installed in the environment of the Python 
 pip install git+https://github.com/ormaos/ormaos-python
 ```
 
-## The demo in 3 commands
-
-[`order-sync`](https://github.com/ormaos/ormaos-examples/tree/main/order-sync) is a job that applies orders to an inventory. It prints `sync finished: OK`.
-
-```bash
-git clone https://github.com/ormaos/ormaos-examples && cd ormaos-examples/order-sync
-python3 -m venv .venv && .venv/bin/pip install git+https://github.com/ormaos/ormaos-python
-./reset.sh && .venv/bin/ormaos run -- .venv/bin/python job.py
-```
-
-The job's own output comes first, unchanged. Then, on stderr, at most 5 lines, each starting with `ormaos:` (`…` stands for the duration of the run):
-
-```
-sync finished: OK
-ormaos: r1 exit 0 in …s: 1 Python process, 322 calls, 7 exceptions (6 swallowed), 182 io
-ormaos: swallowed 6x validate.SkuFormatError at job.py:57, raised at validate.py:24 [r1:e1]
-ormaos: not collected: io: reads of the 1 file opened at fetch.py:26: opened for reading, and no `read` call by Python code was seen on a file of that name: if it was read, that was inside C code (a file that is iterated, `for line in f`, `csv.reader`)
-ormaos: saved in .ormaos/r1, next: ormaos exceptions r1:e1 | ormaos tree r1:c1
-```
+## The demo, continued
 
 The examples in this README are the output on Python 3.14. On 3.12 and 3.13 the number of calls and the addresses are not the same: each version builds the demo's dataclass with its own number of calls (code that Python generates from a string, and on 3.14 an `__annotate__` function).
 
@@ -79,11 +117,13 @@ Every call, exception, I/O event and logging record says which process, which th
 
 **The command line** is recorded by name: the executable, a Python interpreter further along the command, the script path or the module after `-m`, and the names of options. Every other word is a value and is kept as its shape, `<str[N]>` for a string of N characters. So is the program text after `-c`.
 
+On another program, one that takes these options (the demo's `job.py` takes none):
+
 ```
-$ ormaos run -- python job.py --token abc --mode=fast
+$ ormaos run -- python send.py --token abc --mode=fast
 $ ormaos show
 ...
-command: python job.py --token <str[3]> --mode=<str[4]>
+command: python send.py --token <str[3]> --mode=<str[4]>
 ```
 
 ## What is not recorded
@@ -125,7 +165,7 @@ ormaos status               # what works here, the limits, the space .ormaos/ us
 - `ormaos <verb> --help` ends with an example.
 - On a terminal the first line is bold, the addresses are colored and the `next:` line is dim. There is no color when the output is not a terminal (a pipe, a file, an agent), when `NO_COLOR` is set, or when `TERM` is `dumb`. JSON never has color.
 
-`ormaos show` also says which version of the code ran, `code: git commit 75c191a2f3 with uncommitted changes in 2 files`, and lists the I/O that was repeated, by the line of your code that caused it, the largest groups first:
+`ormaos show` also says which version of the code ran, `code: git commit 75c191a2f3 with uncommitted changes in 2 files`, and lists the I/O that was repeated, by the line of your code that caused it, the largest groups first (this line is from another program, not the demo):
 
 ```
 io: 312x sqlite "SELECT id, state FROM task WHERE id = ?" from tasks.py:47  [r1:i9]
@@ -141,7 +181,7 @@ A recording holds strings that the recorded program chose: the names of its file
 
 A test records a program whose folder, file, function, exception types, files, programs and comments are instructions to an agent, and reads every answer: the planted text is there, and only ever marked as data.
 
-**The exit codes.** A reading verb (`show`, `tree`, `exceptions`, `path`, `io`, `logs`, `diff`, `list`, `status`, `guide`) exits with `0` when it answers and `1` when the question has no answer (no such recording or address, no lines recorded for that call, a recording that cannot be read); the reason is on stderr, or in the JSON document with `--json`. `2` means the command line was not understood. See "Exit codes" for `ormaos run`.
+**The exit codes.** A reading verb (`show`, `tree`, `exceptions`, `path`, `io`, `logs`, `diff`, `list`, `status`, `guide`) exits with `0` when it answers and `1` when the question has no answer (no such recording or address, no lines recorded for that call, a recording that cannot be read); the reason is on stderr, or in the JSON document with `--json`. `2` means the command line was not understood. `141` means that whoever read its output stopped reading (`ormaos tree r1 | head -3`): it ends there and says nothing. See "Exit codes" for `ormaos run`.
 
 **The status of an exception:** `swallowed` (it entered an `except` and was not raised again; "handled at" is the line of that `except`), `uncaught` (it ended the program), `replaced` (another one was raised from its handler), `exit` (a `SystemExit` that ended the program; one that your program catches is `swallowed` like any other), `ended at await` (see below), or `no handler seen`.
 
@@ -212,14 +252,14 @@ The I/O is grouped by what was done and by the line of your code that caused it,
 
 | Kind | Recorded | Never recorded |
 |---|---|---|
-| `sqlite` | the connection (the path of the database), each statement with every literal replaced by `?`, the table | parameters, literals, rows |
+| `sqlite` | the connection (the path of the database), each statement with every literal replaced by `?`, the table | parameters, literals, rows, the key of `PRAGMA key` and `rekey` (also written as a bare word) |
 | `file` | `open` with the path and the mode; `read` and `write` when Python code calls them on the file | contents, sizes |
 | `subprocess` | a program started with `subprocess` or `os.exec*`/`os.posix_spawn`: its name and how many arguments. `os.system` is recorded as `system shell` and `os.fork` as `fork`, without a program name | arguments, environment, output, the shell command |
 | `http` | method, scheme, host, port, path, status and duration, for `http.client` (so also `urllib`, `requests`, `urllib3`) and for `httpx` | query string, user name and password of the URL, `;parameters`, fragment, headers, bodies |
 
 How it is observed. Ormaos replaces and wraps nothing: `open` is still `open`, a connection is still a `sqlite3.Connection`.
 
-- Files, subprocesses, `sqlite3.connect` and the request line of `http.client` are seen through Python's audit events (`sys.addaudithook`). An audit hook cannot be removed; when recording stops it stays and does nothing.
+- Files, subprocesses, `sqlite3.connect` and the request line of `http.client` are seen through Python's audit events (`sys.addaudithook`). An audit hook cannot be removed: Ormaos adds one per process, the first time it records there (however many `with ormaos.record():` blocks follow), and when recording stops it stays and does nothing.
 - `read` and `write` on a file, and the status of an HTTP response, are seen through `sys.monitoring`. `requests` and `httpx` are never imported by Ormaos: their code is recognised when your program runs it.
 - sqlite3 has no event for statements, so Ormaos sets the trace callback of each connection. See "Limitations".
 
@@ -245,7 +285,7 @@ Only the standard `logging` module is seen: not `print`, not `warnings`, not ano
 
 ### DataFrames, arrays and tensors: `ormaos tree`
 
-When your program imported pandas, numpy or torch, each call of your code that receives or returns a DataFrame, a Series, an array or a tensor has one more line per such value in `ormaos tree` (and `args`/`ret` hold the same in `--json`):
+When your program imported pandas, numpy or torch, each call of your code that receives or returns a DataFrame, a Series, an array or a tensor has one more line per such value in `ormaos tree` (and `args`/`ret` hold the same in `--json`). These lines are from two other programs, not the demo:
 
 ```
 r1:c2 clean(df: DataFrame[3x2], limit: int) -> DataFrame[1x2]  job.py:12  …ms
@@ -275,13 +315,14 @@ tensors: an array or a tensor was an argument or a result 36 times, 9 with NaN o
 
 ### Two recordings: `ormaos diff`
 
-Here `r3` is a run after a fix in `parse.py` that cleans the SKU when a row is read (`sku=row["sku"].strip().upper(),`).
+Here `r3` is a run after a change in `parse.py` that cleans the SKU when a row is read (`sku=row["sku"],` becomes `sku=row["sku"].strip().upper(),`), recorded with the same third command, `./reset.sh && .venv/bin/ormaos run -- .venv/bin/python job.py`. `r2` is the run with `--path` above.
 
 ```
 $ ormaos diff r1 r3
 r1 -> r3, matched by place in the code and order, not by address
   r1: exit 0, 322 calls, 7 exceptions, 182 io events, 8 logging records
   r3: exit 0, 346 calls, 1 exception, 218 io events, 2 logging records
+code: the two code versions differ: the same git commit dad9ed93a2, and the uncommitted changes are not the same (none in r1, 1 file changed in r3)
 calls: 6 of 31 places differ
   check_order at validate.py:47: 36 calls in both; 6 raised in r1, none in r3; call 7 raised in r1 and returned in r3  [r1:c167 r3:c167]
   check_sku at validate.py:22: 36 calls in both; 6 raised in r1, none in r3; call 7 raised in r1 and returned in r3  [r1:c168 r3:c168]
@@ -301,11 +342,11 @@ io: 6 of 8 groups differ
 logs: 1 of 3 groups differ
   WARNING order_sync "order %s skipped: %s"  dropped by the level  at job.py:58 in sync_orders: 6 in r1, none in r3  [r1:l2]
 data: the same in both (0 places)
-not compared: values, shapes of arguments and results, durations, cpu and memory, the lines of `path`, which process or thread an event was in, the versions of the code
+not compared: values, shapes of arguments and results, durations, cpu and memory, the lines of `path`, which process or thread an event was in
 next: ormaos exceptions r1:e1 | ormaos tree r1:c167 | ormaos io r1:i3 | ormaos logs r1:l2 | ormaos tree r3:c167
 ```
 
-`diff` also says whether the two recordings ran the same version of the code, when git knows it: `code: the two code versions differ: the same git commit 75c191a2f3, and the uncommitted changes are not the same (none in r1, 1 file changed in r3)`, or `the same code version in r1 and r3`. When no commit was read in either (the demo above is run outside a repository), the last line says that the versions of the code were not compared.
+The `code:` line says whether the two recordings ran the same version of the code, when git knows it. The demo runs inside the repository you cloned, so it is there: the commit is the one you cloned (`dad9ed93a2` when this was written), and the change in `parse.py` is the 1 file changed. Two recordings of the same commit with the same uncommitted changes give `code: the same code version in r1 and r3`. When no commit was read in either (a folder that is not a repository), there is no `code:` line, and the last line ends with `, the versions of the code`: they were not compared. If you record `r3` with `python job.py` instead of `.venv/bin/python job.py`, one more line says so: `command: .venv/bin/python job.py in r1, python job.py in r3`.
 
 An address belongs to one recording, so `diff` never matches by address. It matches a call, an exception, an I/O event or a logging record by where it is in the code (file, function, line), and events at the same place by order. The answer says what each recording has, with the counts; it does not say which one is right. Two recordings of the same code and the same input give `the same in both` five times.
 
@@ -313,7 +354,7 @@ An address belongs to one recording, so `diff` never matches by address. It matc
 
 ### The `StopIteration` of an `await`
 
-When a coroutine awaits a future and the future finishes (`await asyncio.gather(...)`, `await future`), Python raises a `StopIteration` inside the coroutine to hand over the result, and takes it itself: no `except` ever sees it. Ormaos records each one, counts them apart and groups them by the line of the `await`:
+When a coroutine awaits a future and the future finishes (`await asyncio.gather(...)`, `await future`), Python raises a `StopIteration` inside the coroutine to hand over the result, and takes it itself: no `except` ever sees it. Ormaos records each one, counts them apart and groups them by the line of the `await` (here on another program, not the demo):
 
 ```
 $ ormaos exceptions r1
@@ -361,6 +402,8 @@ Without this option no value is recorded, and nothing turns it on by itself: not
 - when they are `None`, `bool`, `int`, `float`, `str`, or a `list`, `tuple`, `set`, `frozenset` or `dict` of those (two levels, the first 10 items). An object of any other type keeps its shape only: writing it would run code of your program.
 - each cut at 200 characters (`ORMAOS_MAX_VALUE`), with the full length said,
 - with what is likely a secret written as `***`: a value whose name says so (an argument, a dict key or a function named like `token`, `key`, `password`, `secret`, `auth`, `cookie`, `session`, `credential`), the user and password of a URL, `name=value` pairs with such a name inside a text, `Bearer ...`, keys with a known prefix, and long random strings (hashes, UUIDs, JWTs).
+
+From another program, not the demo:
 
 ```
 r2:c3 norm(x: ndarray[3 float64], t: Tensor[2x3 float32 cpu], token: str[3]="***") -> tuple[2]  job.py:19  …us
@@ -413,6 +456,7 @@ The guide is written for a coding agent and is read in one call. It starts with 
 | a reading verb, `guide` | `0` | it answered |
 | | `1` | the question has no answer: no such recording or address, nothing recorded there, a recording that cannot be read, a file that cannot be written (`guide --write`) |
 | | `2` | the command line was not understood |
+| | `141` | its stdout was closed before it had written everything (`ormaos tree r1 \| head -3`): it ends quietly, with the code a shell reports for a closed pipe (128 plus `SIGPIPE`) |
 
 ## A process that ends early
 
@@ -492,7 +536,7 @@ Tested on Linux only.
 
 ## Overhead
 
-Measured on one machine: AMD Ryzen 7 7735HS with Radeon Graphics, 16 logical CPUs, x86_64; Linux-7.0.0-44-generic-x86_64-with-glibc2.43; CPython 3.13.17; N = 20 runs of each row; 2026-11-27 13:09 -03. Each time is the whole command, in milliseconds of wall-clock time. With Ormaos, it includes starting the CLI and reading the recording back for the summary.
+Measured on one machine: AMD Ryzen 7 7735HS with Radeon Graphics, 16 logical CPUs, x86_64; Linux-7.0.0-44-generic-x86_64-with-glibc2.43; CPython 3.13.17; ormaos-python at commit [`90830ed`](https://github.com/ormaos/ormaos-python/commit/90830ed); N = 20 runs of each row; 2026-11-27 13:09 -03. Each time is the whole command, in milliseconds of wall-clock time. With Ormaos, it includes starting the CLI and reading the recording back for the summary.
 
 | Workload | Median without Ormaos (ms) | Median with the default, `ormaos run -- python` (ms) | Ratio | Source |
 |---|---:|---:|---:|---|
@@ -526,3 +570,7 @@ uv sync --group compat && uv run --group compat pytest tests/compat   # the comp
 ## License
 
 Apache 2.0. See [LICENSE](LICENSE).
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
