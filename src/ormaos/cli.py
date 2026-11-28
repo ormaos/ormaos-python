@@ -396,6 +396,8 @@ def _guide(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if content is not None:
             with open(args.write, "w", encoding="utf-8") as handle:
                 handle.write(content)
+    except BrokenPipeError:
+        raise  # stdout is closed: see `main`
     except OSError as err:
         message = f"cannot change {args.write} ({type(err).__name__})"
         if args.json:
@@ -411,8 +413,15 @@ def _guide(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return 0
 
 
+_NOT_THIS_FORM = (
+    "cannot read the recording: a record in it is not in the form this "
+    "version writes ({})"
+)
+
+
 def _answer(build: Callable[[], dict[str, Any]], as_json: bool) -> int:
     """Print one answer: JSON or text on stdout; an error in the same form."""
+    from ormaos.recording import NotThisForm
     from ormaos.render import paint, render, use_color
     from ormaos.show import NotFound
     from ormaos.summary import PREFIX
@@ -430,27 +439,32 @@ def _answer(build: Callable[[], dict[str, Any]], as_json: bool) -> int:
             error_document(f"cannot read the recording ({type(err).__name__})"),
             1,
         )
+    except NotThisForm as err:
+        doc, code = error_document(str(err), ["ormaos list"]), 1
     except Exception as err:
         # A recording that something else wrote or damaged: said, never a
         # traceback.
         doc, code = (
-            error_document(
-                "cannot read the recording: a record in it is not in the form "
-                f"this version writes ({type(err).__name__})",
-                ["ormaos list"],
-            ),
+            error_document(_NOT_THIS_FORM.format(type(err).__name__), ["ormaos list"]),
             1,
         )
     if as_json:
         print(json.dumps(doc, indent=2))
-    elif code:
+        return code
+    if not code:
+        try:
+            lines = render(doc)
+        except Exception as err:
+            # The document was built from a record with a part of a kind the
+            # text cannot show. `--json` still answers.
+            doc, code = error_document(_NOT_THIS_FORM.format(type(err).__name__)), 1
+    if code:
         lines = [PREFIX + line for line in render(doc)]
         if use_color(sys.stderr, os.environ):
             lines = paint(lines, PREFIX)
         for line in lines:
             print(line, file=sys.stderr)
     else:
-        lines = render(doc)
         if use_color(sys.stdout, os.environ):
             lines = paint(lines)
         for line in lines:
@@ -520,10 +534,41 @@ def _diff(args: argparse.Namespace) -> int:
     return _answer(build, args.json)
 
 
+# What a shell reports for a command that a closed pipe ended: 128 + SIGPIPE.
+CLOSED_PIPE = 141
+
+
+def _closed_pipe() -> int:
+    """Whoever read our stdout is gone (`ormaos tree r1 | head`). Nothing is
+    said, and what Python still holds for stdout goes nowhere, so that it
+    does not complain about it when it exits."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+    except (OSError, ValueError):
+        pass
+    return CLOSED_PIPE
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command line. A reading verb whose stdout is closed while it
+    writes ends quietly with ``CLOSED_PIPE``; `run` is not touched by this:
+    its exit code is the command's."""
     parser = build_parser()
     _Parser.argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
+    if args.verb == "run":
+        return _main(args, parser)
+    try:
+        code = _main(args, parser)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        return _closed_pipe()
+    return code
+
+
+def _main(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.verb == "run":
         command = list(args.command)
         if command and command[0] == "--":

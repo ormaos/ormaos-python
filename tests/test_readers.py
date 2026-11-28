@@ -2,12 +2,13 @@
 a plain message, never a traceback and never a hang."""
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from conftest import Workdir
+from conftest import Workdir, clean_env
 
 APP = """\
 def inner(n):
@@ -125,6 +126,121 @@ def test_a_header_with_parts_of_the_wrong_kind(work: Workdir) -> None:
     header["core"]["anchor"] = 7
     file.write_text("\n".join([json.dumps(header), *lines[1:]]) + "\n")
     answers(work)
+
+
+def change_run(work: Workdir, name: str, kind: str, edit: object) -> None:
+    """Change the header (`run`) or the end record (`end`) of `run.jsonl`."""
+    file = work.path / ".ormaos" / name / "run.jsonl"
+    lines = file.read_text().splitlines()
+    for index, line in enumerate(lines):
+        rec = json.loads(line)
+        if rec.get("kind") == kind or rec.get("k") == kind:
+            edit(rec["core"] if kind == "run" else rec)  # type: ignore[operator]
+            lines[index] = json.dumps(rec)
+    file.write_text("\n".join(lines) + "\n")
+
+
+ODD_RUN = [
+    ("run", "command", "python job.py"),
+    ("run", "command", 7),
+    ("run", "command", [["nested"], 3]),
+    ("run", "only", "calls"),
+    ("run", "only", 5),
+    ("run", "anchor", {"t": 0, "unix": 1e300}),
+    ("run", "anchor", {"t": 0, "unix": "now"}),
+    ("run", "git", "abc"),
+    ("run", "cwd", 5),
+    ("run", "env_names", 5),
+    ("run", "mode", ["run"]),
+    ("run", "pid", "x"),
+    ("end", "signal", "TERM"),
+    ("end", "signal", [15]),
+    ("end", "exit_code", "zero"),
+    ("end", "exit_code", {}),
+    ("end", "dur", "long"),
+    ("end", "cpu_user", "much"),
+]
+
+
+@pytest.mark.parametrize(("kind", "field", "value"), ODD_RUN)
+def test_an_odd_run_header_or_end_is_said_and_never_a_traceback(
+    work: Workdir, kind: str, field: str, value: object
+) -> None:
+    record(work)
+    assert work.python("app.py").returncode == 0  # r2, which stays as written
+    change_run(work, "r1", kind, lambda rec: rec.__setitem__(field, value))
+    for verb in (("show", "r1"), ("show", "r1", "--full"), ("diff", "r1", "r2")):
+        answer = work.cli(*verb)
+        assert "Traceback" not in answer.stderr, (verb, answer.stderr)
+        assert answer.returncode == 1 and answer.stdout == "", (verb, answer.stdout)
+        assert answer.stderr.startswith("ormaos: cannot read the recording r1: ")
+        assert f"`{field}`" in answer.stderr
+        doc = json.loads(work.cli(*verb, "--json").stdout)
+        assert doc["kind"] == "error" and f"`{field}`" in doc["error"]
+    # The list names it with the reason and still shows the other one.
+    listed = work.cli("list")
+    assert listed.returncode == 0 and "Traceback" not in listed.stderr
+    (odd,) = [ln for ln in listed.stdout.splitlines() if ln.startswith("r1  ")]
+    assert "cannot be read" in odd and f"`{field}`" in odd
+    assert any(line.startswith("r2  ") for line in listed.stdout.splitlines())
+    doc = json.loads(work.cli("status", "--json").stdout)
+    assert doc["last"]["recording"] == "r2"
+    answers(work)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["command", "only", "anchor", "git", "cwd", "env_names", "mode", "pid", "values"],
+)
+def test_a_partial_run_header_is_read(work: Workdir, field: str) -> None:
+    record(work)
+    assert work.python("app.py").returncode == 0
+    change_run(work, "r1", "run", lambda core: core.pop(field))
+    for verb in (("show", "r1"), ("show", "r1", "--full"), ("diff", "r1", "r2")):
+        answer = work.cli(*verb)
+        assert "Traceback" not in answer.stderr, (verb, answer.stderr)
+        assert answer.returncode == 0, (verb, answer.stderr)
+    answers(work)
+
+
+def test_a_run_header_without_its_core_is_read(work: Workdir) -> None:
+    record(work)
+    file = work.path / ".ormaos" / "r1" / "run.jsonl"
+    lines = file.read_text().splitlines()
+    file.write_text('{"format": "provisional-0", "kind": "run"}\n' + lines[-1][:20])
+    answers(work)
+    assert work.cli("show", "r1").returncode == 0
+    file.write_text('{"format": "provisional-0", "kind": "run", "core": 5}\n')
+    answers(work)
+    file.write_text('{"format": "provisional-0", "ki')
+    answers(work)
+
+
+def test_a_reader_whose_stdout_is_closed_ends_quietly(work: Workdir) -> None:
+    # `ormaos tree r1 --json | head -c 1`: the reader of the pipe is gone.
+    record(work)
+    assert work.python("app.py").returncode == 0
+    for args in (
+        ("tree", "r1", "--json"),
+        ("show", "r1"),
+        ("list",),
+        ("status", "--json"),
+        ("guide",),
+        ("guide", "--json"),
+        ("guide", "--agents-md"),
+        ("diff", "r1", "r2"),
+    ):
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "ormaos", *args],
+            cwd=work.path,
+            env=clean_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+        proc.stdout.close()
+        said = proc.stderr.read()
+        assert (proc.wait(timeout=60), said) == (141, b""), (args, said)
 
 
 def test_a_line_that_the_json_reader_cannot_take(work: Workdir) -> None:

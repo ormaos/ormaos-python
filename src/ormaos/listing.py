@@ -12,7 +12,7 @@ from typing import Any
 
 from ormaos import __version__
 from ormaos._data import mark
-from ormaos.recording import ROOT, Recording, load, recording_numbers
+from ormaos.recording import ROOT, NotThisForm, Recording, load, recording_numbers
 from ormaos.show import VERSION
 
 STATUS_LOOKS_AT = 50
@@ -71,6 +71,9 @@ def _try_entry(root: str, number: int) -> dict[str, Any]:
     others."""
     try:
         return _entry(load(os.path.join(root, f"r{number}"), overview=True))
+    except NotThisForm as err:
+        # The reason without its start, which names the recording again.
+        return {"recording": f"r{number}", "reason": str(err).partition(": ")[2]}
     except Exception as err:
         return {"recording": f"r{number}", "reason": type(err).__name__}
 

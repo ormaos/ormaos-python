@@ -24,6 +24,7 @@ process.
 import json
 import os
 import re
+import time
 from array import array
 from bisect import bisect_left
 from dataclasses import dataclass, field
@@ -262,6 +263,79 @@ def _read_lines(path: str) -> tuple[list[Record], int]:
             else:
                 bad += 1
     return records, bad
+
+
+class NotThisForm(Exception):
+    """A part of `run.jsonl` is of a kind this version does not write. The
+    text is the reason, as the readers say it."""
+
+
+def _kind(value: Any) -> str:
+    return "null" if value is None else type(value).__name__
+
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def _is_number(value: Any) -> bool:
+    return type(value) in (int, float)
+
+
+def _is_words(value: Any) -> bool:
+    return type(value) is list and all(type(word) is str for word in value)
+
+
+def _is_moment(value: Any) -> bool:
+    """An anchor whose `unix` is a moment the wall clock can show."""
+    if type(value) is not dict:
+        return False
+    unix = value.get("unix")
+    if unix is None:
+        return True
+    if not _is_number(unix):
+        return False
+    try:
+        time.localtime(unix)
+    except (OverflowError, OSError, ValueError):
+        return False
+    return True
+
+
+# The parts of the header and of the end record of `run.jsonl` that the
+# readers rely on: the name, what it must be when it is there, and how that
+# is said. A part that is missing or null is not an error.
+_RUN_HEADER = (
+    ("command", _is_words, "a list of words"),
+    ("only", _is_words, "a list of names"),
+    ("env_names", _is_words, "a list of names"),
+    ("anchor", _is_moment, "a mapping with `unix`, a time of the wall clock"),
+    ("git", lambda value: type(value) is dict, "a mapping"),
+    ("cwd", lambda value: type(value) is str, "text"),
+    ("mode", lambda value: type(value) is str, "text"),
+    ("platform", lambda value: type(value) is str, "text"),
+    ("pid", _is_int, "a whole number"),
+)
+_RUN_END = (
+    ("exit_code", _is_int, "a whole number"),
+    ("signal", _is_int, "a whole number"),
+    ("command_pid", _is_int, "a whole number"),
+    ("dur", _is_int, "a whole number"),
+    ("cpu_user", _is_number, "a number"),
+    ("cpu_system", _is_number, "a number"),
+    ("max_rss_kb", _is_number, "a number"),
+)
+
+
+def _check_run(name: str, where: str, rec: Record, parts: Any) -> None:
+    for part, fits, expected in parts:
+        value = rec.get(part)
+        if value is not None and not fits(value):
+            raise NotThisForm(
+                f"cannot read the recording {name}: in {where} of run.jsonl, "
+                f"`{part}` is not {expected} (it is of the kind "
+                f"{_kind(value)}), so it is not in the form this version writes"
+            )
 
 
 def flat_header(raw: Record) -> Record:
@@ -691,7 +765,9 @@ def load(path: str, overview: bool = False) -> Recording:
             if rec.get("kind") == "run":
                 recording.raw = rec
                 recording.header = flat_header(rec)
+                _check_run(recording.name, "the header", recording.header, _RUN_HEADER)
             elif rec.get("k") == "end":
+                _check_run(recording.name, "the end record", rec, _RUN_END)
                 recording.end = rec
             elif rec.get("k") == "not_collected":
                 recording.not_collected.append(rec)
