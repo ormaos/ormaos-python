@@ -686,6 +686,55 @@ def test_the_shape_of_a_statement(
     assert sql_shape(sql) == expected
 
 
+@pytest.mark.parametrize(
+    ("sql", "text"),
+    [
+        ("PRAGMA key = {key}", "PRAGMA key = ?"),
+        ("pragma  KEY={key};", "pragma KEY = ?"),
+        ("PRAGMA rekey = {key}", "PRAGMA rekey = ?"),
+        ("PRAGMA main.key = {key}", "PRAGMA main.key = ?"),
+        ('PRAGMA "main".hexkey = {key}', 'PRAGMA "main".hexkey = ?'),
+        ("PRAGMA hexrekey({key})", "PRAGMA hexrekey(?)"),
+        ("PRAGMA key = 'a' || {key}", "PRAGMA key = ?"),
+        ("PRAGMA /* x */ key = {key} -- y", "PRAGMA key = ?"),
+        ("ATTACH DATABASE 'other.db' AS other KEY {key}", None),
+        ("PRAGMA " + "x" * 300 + ".key = {key}", None),
+        ("PRAGMA key", "PRAGMA key"),
+        ("PRAGMA journal_mode = WAL", "PRAGMA journal_mode = WAL"),
+        ("PRAGMA key_count = 3", "PRAGMA key_count = ?"),
+    ],
+)
+def test_the_key_of_a_database_is_never_in_the_shape(
+    sql: str, text: str | None
+) -> None:
+    # SQLCipher takes the key as a bare word too: it is a literal, not a name.
+    key = f"K{secrets.token_hex(8)}"
+    verb, table, shaped = sql_shape(sql.format(key=key))
+    assert key not in shaped and key not in str(table)
+    if text is not None:
+        assert (verb, table, shaped) == ("PRAGMA", None, text)
+
+
+def test_a_pragma_key_of_the_program_is_not_written(work: Workdir) -> None:
+    key = f"K{secrets.token_hex(8)}"
+    source = f"""\
+import sqlite3
+
+def unlock(conn):
+    conn.execute("PRAGMA key = {key}")
+    conn.execute("PRAGMA rekey = {key}")
+
+unlock(sqlite3.connect(":memory:"))
+"""
+    work.write("program.py", source)
+    assert work.python("program.py").returncode == 0
+    files = [p for p in (work.path / ".ormaos").rglob("*") if p.is_file()]
+    written = "".join(file.read_text() for file in files)
+    assert "PRAGMA key = ?" in written and "PRAGMA rekey = ?" in written
+    said = work.cli("io", "last").stdout + work.cli("show", "--json").stdout
+    assert key not in written and key not in said
+
+
 def test_a_long_statement_is_cut() -> None:
     verb, table, text = sql_shape(
         "SELECT " + ", ".join(f"col{n}" for n in range(200)) + " FROM wide"

@@ -29,6 +29,7 @@ import _thread
 import gc
 import itertools
 import os
+import re
 import sys
 import time
 from _weakref import ref as _ref
@@ -219,6 +220,20 @@ def _is_name(text: str) -> bool:
     return 0 < len(text) <= 64 and text.replace("_", "a").replace("$", "a").isalnum()
 
 
+# `PRAGMA key = word` and `ATTACH ... KEY word` (SQLCipher): what is given as
+# the key of a database is a literal, also when it is written as a bare word.
+_KEY_PRAGMA = re.compile(
+    r"(?is)^(PRAGMA\s+(?:\S+\s*\.\s*)?(?:hex)?(?:re)?key)\s*([=(]).*$"
+    r"|^(ATTACH\b.*?\bKEY)\s.*$"
+)
+
+
+def _without_key(found: "re.Match[str]") -> str:
+    if found.group(3):
+        return f"{found.group(3)} ?"
+    return f"{found.group(1)} = ?" if found.group(2) == "=" else f"{found.group(1)}(?)"
+
+
 def sql_shape(sql: str) -> tuple[str, str | None, str]:
     """The verb, the table and the text of a statement, with every literal
     replaced by ``?`` and the comments removed. Quoted names are kept only
@@ -266,7 +281,7 @@ def sql_shape(sql: str) -> tuple[str, str | None, str]:
         else:
             out.append(ch)
             i += 1
-    text = "".join(out).strip()
+    text = _KEY_PRAGMA.sub(_without_key, "".join(out).strip())
     words = text.replace("(", " ").replace(",", " ").replace(";", " ").split()
     verb = words[0].upper() if words and words[0].isalpha() else "?"
     table = None
