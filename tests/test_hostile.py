@@ -189,6 +189,75 @@ print("done")
     assert call["args"]["things"]["items"] == {"__main__.Thing": 2}
 
 
+def test_values_never_run_the_eq_of_a_metaclass(work: Workdir) -> None:
+    source = """\
+class Meta(type):
+    def __eq__(cls, other):
+        print("Meta.__eq__ ran")
+        raise ValueError("metaclass eq ran")
+    def __hash__(cls):
+        print("Meta.__hash__ ran")
+        return 1
+
+class Thing(metaclass=Meta):
+    pass
+
+def take(thing, things, pairs):
+    return thing
+
+try:
+    take(Thing(), [Thing(), 2], {"a": Thing()})
+    print("program fine")
+except ValueError as err:
+    print("PROGRAM GOT:", err)
+"""
+    work.write("app.py", source)
+    plain = work.plain(sys.executable, "app.py")
+    recorded = work.cli("run", "--values", "--", sys.executable, "app.py")
+    assert recorded.stdout == plain.stdout == "program fine\n"
+    assert recorded.returncode == plain.returncode == 0
+    recording = work.last()
+    assert not any("internal error" in n["reason"] for n in recording.not_collected)
+    (call,) = [c for c in recording.calls if c["fn"] == "take"]
+    assert call["args"]["things"]["value"] == ["<another type>", 2]
+
+
+def test_no_type_of_the_program_is_compared_with_eq() -> None:
+    from ormaos import _iorec, _values
+
+    ran: list[str] = []
+
+    class Meta(type):
+        def __eq__(cls, other: object) -> bool:
+            ran.append("eq")
+            return True
+
+        def __hash__(cls) -> int:
+            ran.append("hash")
+            return 1
+
+    class Thing(metaclass=Meta):
+        raw = name = buffer = None
+
+        def __len__(self) -> int:
+            ran.append("len")
+            return 2
+
+    thing = Thing()
+    assert _values._plain(thing, 0) is _values._SKIP
+    assert _values._plain([thing], 0) is _values._SKIP
+    assert _iorec._file_name(thing) is None
+    io = _iorec.IoRecorder.__new__(_iorec.IoRecorder)
+    seen: list[dict[str, object]] = []
+    io._new = lambda kind, op, frame, fields: seen.append(fields)  # type: ignore[method-assign,assignment]
+    frame = sys._getframe()
+    io._popen(("prog", thing), frame)
+    io._exec(("prog", thing), frame)
+    io._http_send((None, thing), frame)
+    assert [fields["argc"] for fields in seen] == [1, 1]
+    assert ran == []
+
+
 def test_overrides_of_the_program_are_not_called_by_the_recorder(
     work: Workdir,
 ) -> None:

@@ -347,7 +347,7 @@ def _file_name(obj: object) -> str | None:
         if tp is _TEXT:
             obj = obj.buffer  # type: ignore[attr-defined]
             tp = type(obj)
-        if tp in _BUFFERED:
+        if tp is _BUFFERED[0] or tp is _BUFFERED[1] or tp is _BUFFERED[2]:
             obj = obj.raw  # type: ignore[attr-defined]
             tp = type(obj)
         if tp is not _FILE:
@@ -992,7 +992,7 @@ class IoRecorder:
 
     def _popen(self, args: Any, frame: FrameType) -> None:
         executable, argv = args[0], args[1]
-        listed = type(argv) in (list, tuple)
+        listed = type(argv) is list or type(argv) is tuple
         program = _program(
             executable if executable is not None or not listed else argv[0]
         )
@@ -1008,7 +1008,7 @@ class IoRecorder:
         argv = args[1]
         fields = {
             "target": _program(args[0]),
-            "argc": len(argv) if type(argv) in (list, tuple) else 1,
+            "argc": len(argv) if type(argv) is list or type(argv) is tuple else 1,
         }
         self._new("subprocess", "exec", frame, fields)
 
@@ -1058,7 +1058,7 @@ class IoRecorder:
     def _http_send(self, args: Any, frame: FrameType) -> None:
         """`http.client` sends bytes. A request starts with `GET /path HTTP/1.1`."""
         conn, data = args[0], args[1]
-        if type(data) not in (bytes, bytearray):
+        if type(data) is not bytes and type(data) is not bytearray:
             return
         head = bytes(data[:2048])
         end = head.find(b"\r\n")

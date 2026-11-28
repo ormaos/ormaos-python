@@ -143,7 +143,10 @@ def _text(value: str) -> str:
 
 def _plain(value: object, depth: int) -> Any:
     """The value as JSON can hold it, masked and cut; ``_SKIP`` when it is of
-    a type that is not written."""
+    a type that is not written.
+
+    A type is compared with ``is``, never with ``==`` or ``in``: those call
+    the ``__eq__`` of a metaclass, which is code of the program."""
     tp = type(value)
     if value is None or tp is bool:
         return value
@@ -159,7 +162,7 @@ def _plain(value: object, depth: int) -> Any:
         return _text(value)  # type: ignore[arg-type]
     if depth >= 2:
         return _SKIP
-    if tp in (list, tuple, set, frozenset):
+    if tp is list or tp is tuple or tp is set or tp is frozenset:
         out = []
         written = False
         for item in islice(value, MAX_ITEMS):  # type: ignore[call-overload]
