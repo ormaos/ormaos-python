@@ -536,14 +536,16 @@ Tested on Linux only.
 
 ## Overhead
 
-Measured on one machine: AMD Ryzen 7 7735HS with Radeon Graphics, 16 logical CPUs, x86_64; Linux-7.0.0-44-generic-x86_64-with-glibc2.43; CPython 3.13.17; ormaos-python at commit [`90830ed`](https://github.com/ormaos/ormaos-python/commit/90830ed); N = 20 runs of each row; 2026-11-27 13:09 -03. Each time is the whole command, in milliseconds of wall-clock time. With Ormaos, it includes starting the CLI and reading the recording back for the summary.
+Measured on one machine: AMD Ryzen 7 7735HS with Radeon Graphics, 16 logical CPUs, x86_64; Linux-7.0.0-44-generic-x86_64-with-glibc2.43; CPython 3.13.17; ormaos-python at commit [`0881a3d`](https://github.com/ormaos/ormaos-python/commit/0881a3df9b5a1dfc16dbc220704274dcf04e8e66), no uncommitted changes, as [bench/RESULTS.md](bench/RESULTS.md) records it; N = 20 runs of each row; 2026-11-28 21:36 -03. Each time is the whole command, in milliseconds of wall-clock time. With Ormaos, it includes starting the CLI and reading the recording back for the summary.
 
 | Workload | Median without Ormaos (ms) | Median with the default, `ormaos run -- python` (ms) | Ratio | Source |
 |---|---:|---:|---:|---|
-| CPU: 150,000 calls of very small functions | 81.6 | 2798.2 | x34.28 | [bench/RESULTS.md](bench/RESULTS.md#cpu-bound-workload) |
-| I/O: a SQLite file, and small files written and read back | 34.5 | 265.7 | x7.69 | [bench/RESULTS.md](bench/RESULTS.md#io-workload) |
+| CPU: 150,000 calls of very small functions | 85.4 | 2711.0 | x31.76 | [bench/RESULTS.md](bench/RESULTS.md#cpu-bound-workload) |
+| I/O: a SQLite file, and small files written and read back | 36.3 | 274.9 | x7.57 | [bench/RESULTS.md](bench/RESULTS.md#io-workload) |
 
 The CPU workload is the worst case: the cost grows with the number of calls. [bench/RESULTS.md](bench/RESULTS.md) has the other capability sets (context only, without I/O, with `--path`), the spread of the runs, and what each recording held.
+
+What was expected was written and pushed before this run, in [bench/EXPECTATIONS-2026-11-28.md](bench/EXPECTATIONS-2026-11-28.md): both ratios within 15% of the run of 2026-11-27 (x34.28 and x7.69). It held: x31.76 is 7.4% below x34.28, and x7.57 is 1.6% below x7.69.
 
 ## Not yet
 
