@@ -17,7 +17,7 @@ python3 -m venv .venv && .venv/bin/pip install git+https://github.com/ormaos/orm
 ./reset.sh && .venv/bin/ormaos run -- .venv/bin/python job.py
 ```
 
-The first two commands print what `git` and `pip` print. The third prints this (`…` stands for the duration of the run):
+The first two commands print what `git` and `pip` print. The third prints this on Python 3.14 (`…` stands for the duration of the run):
 
 ```
 inventory: 8 items loaded into data/inventory.db
@@ -29,11 +29,11 @@ ormaos: not collected: io: reads of the 1 file opened at fetch.py:26: opened for
 ormaos: saved in .ormaos/r1, next: ormaos exceptions r1:e1 | ormaos tree r1:c1
 ```
 
-Two lines from `reset.sh`, then the job's own output, unchanged, then at most 5 lines from Ormaos on stderr, each starting with `ormaos:`.
+Two lines from `reset.sh`, then the job's own output, unchanged, then at most 5 lines from Ormaos on stderr, each starting with `ormaos:`. On Python 3.13 the first of them says 321 calls, and on 3.12, 331; every other line is the same (see "The demo, continued").
 
 ## Measured
 
-A Claude coding agent answered questions about what happened inside 9 Python executions, in 108 isolated runs: with an Ormaos recording, 202 of 213 right; with a raw trace, 186; with only the code, 147. The runs, the method and every other number: [ormaos.com/benchmarks](https://ormaos.com/benchmarks/).
+A Claude coding agent answered questions about what happened inside 9 Python executions, in 108 isolated runs: with an Ormaos recording, 202 of 213 right; with a raw trace, 186; with only the folder the execution left, 147. The runs, the method and every other number: [ormaos.com/benchmarks](https://ormaos.com/benchmarks/).
 
 ## How it works
 
@@ -88,6 +88,12 @@ r1:e1 validate.SkuFormatError: swallowed
   logs        6 logging records in the call that handled it and below (6 dropped by the level)  [r1:l2]
   same type, same handler: 6 in all: r1:e1 r1:e2 r1:e3 r1:e4 r1:e5 ...
 next: ormaos tree r1:c130 | ormaos logs r1:c130 | ormaos io r1:c130 | ormaos tree r1:c168 | ormaos exceptions r1:e2
+```
+
+From here on the README writes `ormaos` and `python` for `.venv/bin/ormaos` and `.venv/bin/python`. Activate the environment once, so that both are found:
+
+```bash
+source .venv/bin/activate
 ```
 
 The handler logged each skipped order as a warning, and the level of the logger dropped all six:
@@ -207,10 +213,12 @@ When a list, tuple, set or dict has more than 50 items, its length is exact and 
 Lines are recorded only where you ask:
 
 ```bash
-ormaos run --path job.py:sync_orders -- python job.py   # also: --path job.py, --path sync_orders
-ormaos path last                                        # the functions that have lines
-ormaos path r2:e1                                       # the handler of r2:e1, around the moment it caught it
+./reset.sh && ormaos run --path job.py:sync_orders -- python job.py   # also: --path job.py, --path sync_orders
+ormaos path last    # the functions that have lines
+ormaos path r2:e1   # the handler of r2:e1, around the moment it caught it
 ```
+
+`./reset.sh` comes first, so that this run, `r2`, applies the same orders as `r1`. This is what it prints after the reset:
 
 ```
 $ ormaos path r2:e1 --limit 12
@@ -230,6 +238,8 @@ r2:c130 sync_orders job.py:49: 261 steps, showing 42-53
 ... 208 more steps: --offset 53
 next: ormaos exceptions r2:e1 | ormaos path r2:c130 --offset 53 | ormaos tree r2:c167 | ormaos tree r2:c130
 ```
+
+Without `./reset.sh`, the orders that `r1` applied are already in the database and are not applied again: the same commands then give `231 steps, showing 36-47`, with other addresses. The terminal of the [demo page](https://ormaos.com/demo/) shows that run.
 
 The text of each line is read from your file when you ask; it is not in the recording. `path` has the lines of the functions inside the scope, not of the functions they call (those appear as calls).
 
@@ -322,7 +332,7 @@ $ ormaos diff r1 r3
 r1 -> r3, matched by place in the code and order, not by address
   r1: exit 0, 322 calls, 7 exceptions, 182 io events, 8 logging records
   r3: exit 0, 346 calls, 1 exception, 218 io events, 2 logging records
-code: the two code versions differ: the same git commit dad9ed93a2, and the uncommitted changes are not the same (none in r1, 1 file changed in r3)
+code: the two code versions differ: the same git commit 07e437e05d, and the uncommitted changes are not the same (none in r1, 1 file changed in r3)
 calls: 6 of 31 places differ
   check_order at validate.py:47: 36 calls in both; 6 raised in r1, none in r3; call 7 raised in r1 and returned in r3  [r1:c167 r3:c167]
   check_sku at validate.py:22: 36 calls in both; 6 raised in r1, none in r3; call 7 raised in r1 and returned in r3  [r1:c168 r3:c168]
@@ -346,7 +356,7 @@ not compared: values, shapes of arguments and results, durations, cpu and memory
 next: ormaos exceptions r1:e1 | ormaos tree r1:c167 | ormaos io r1:i3 | ormaos logs r1:l2 | ormaos tree r3:c167
 ```
 
-The `code:` line says whether the two recordings ran the same version of the code, when git knows it. The demo runs inside the repository you cloned, so it is there: the commit is the one you cloned (`dad9ed93a2` when this was written), and the change in `parse.py` is the 1 file changed. Two recordings of the same commit with the same uncommitted changes give `code: the same code version in r1 and r3`. When no commit was read in either (a folder that is not a repository), there is no `code:` line, and the last line ends with `, the versions of the code`: they were not compared. If you record `r3` with `python job.py` instead of `.venv/bin/python job.py`, one more line says so: `command: .venv/bin/python job.py in r1, python job.py in r3`.
+The `code:` line says whether the two recordings ran the same version of the code, when git knows it. The demo runs inside the repository you cloned, so it is there: the commit is the one you cloned (`07e437e05d` when this was written), and the change in `parse.py` is the 1 file changed. Two recordings of the same commit with the same uncommitted changes give `code: the same code version in r1 and r3`. When no commit was read in either (a folder that is not a repository), there is no `code:` line, and the last line ends with `, the versions of the code`: they were not compared. If you record `r3` with `python job.py` instead of `.venv/bin/python job.py`, one more line says so: `command: .venv/bin/python job.py in r1, python job.py in r3`.
 
 An address belongs to one recording, so `diff` never matches by address. It matches a call, an exception, an I/O event or a logging record by where it is in the code (file, function, line), and events at the same place by order. The answer says what each recording has, with the counts; it does not say which one is right. Two recordings of the same code and the same input give `the same in both` five times.
 

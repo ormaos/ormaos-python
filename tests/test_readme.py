@@ -34,8 +34,9 @@ DEMO_PYTHON = os.environ.get("ORMAOS_DEMO_PYTHON") or sys.executable
 
 # The three commands of "Try it in a minute"; the test runs the last one.
 RUN = "./reset.sh && .venv/bin/ormaos run -- .venv/bin/python job.py"
-# The other recordings the examples read: r2 with lines, r3 after a change.
-RUN_WITH_PATH = "ormaos run --path job.py:sync_orders -- python job.py"
+# The other recordings the examples read: r2 with lines, after a reset as the
+# README writes it, and r3 after a change.
+RUN_WITH_PATH = "./reset.sh && ormaos run --path job.py:sync_orders -- python job.py"
 CHANGE = ('sku=row["sku"],', 'sku=row["sku"].strip().upper(),')
 
 # The example blocks, by the recordings that must exist when each one is run.
@@ -108,9 +109,9 @@ def test_a_duration_of_the_readme_matches_a_real_one_in_any_unit() -> None:
     )
     assert not matches(want, [want[0].replace("…us", "fast")])
     assert not matches(want, [want[0].replace("calls below: 3", "calls below: 4")])
-    code = "code: the same git commit dad9ed93a2, and 1 file changed in r3"
-    assert matches([code], [code.replace("dad9ed93a2", "0123456789")])
-    assert not matches([code], [code.replace("dad9ed93a2", "not read")])
+    code = "code: the same git commit 07e437e05d, and 1 file changed in r3"
+    assert matches([code], [code.replace("07e437e05d", "0123456789")])
+    assert not matches([code], [code.replace("07e437e05d", "not read")])
 
 
 def same(expected: list[str], real: list[str], what: str) -> None:
@@ -236,7 +237,6 @@ def test_the_example_outputs_of_the_readme_are_the_real_output(demo: Demo) -> No
     for command in AFTER_R1:
         demo.example(command, shown[command])
 
-    assert demo.shell("./reset.sh").returncode == 0
     path_run = RUN_WITH_PATH.replace("python", ".venv/bin/python")
     assert demo.shell(path_run).returncode == 0
     for command in AFTER_R2:
