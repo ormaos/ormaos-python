@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ormaos"
 dynamic = ["version"]
-description = "Records what happened inside a Python execution and hands it to the developer and to their coding agent."
+description = "Ormaos records and shows what happened inside your Python execution — the runtime context for your agent and for you."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
