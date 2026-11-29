@@ -198,6 +198,35 @@ def cpu_name() -> str:
     return platform.processor() or platform.machine()
 
 
+def code_version() -> str:
+    """The commit of this checkout, and whether the files git tracks differ
+    from it: what was measured. Read before the first run."""
+
+    def git(*args: str) -> str | None:
+        try:
+            done = subprocess.run(
+                ["git", *args],
+                cwd=HERE.parent,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    commit = git("rev-parse", "HEAD")
+    if not commit:
+        return "not read (not a git checkout, or no git)"
+    changed = git("status", "--porcelain", "--untracked-files=no")
+    if changed is None:
+        return f"{commit}, uncommitted changes not checked"
+    return f"{commit}, " + (
+        "with uncommitted changes" if changed else "no uncommitted changes"
+    )
+
+
 def ms(seconds: float) -> str:
     return f"{seconds * 1000:.1f}"
 
@@ -228,7 +257,10 @@ def table(sets: list[Variant]) -> list[str]:
 
 
 def report(
-    results: list[tuple[Workload, list[Variant]]], runs: int, warmup: int
+    results: list[tuple[Workload, list[Variant]]],
+    runs: int,
+    warmup: int,
+    commit: str,
 ) -> str:
     from ormaos import __version__
 
@@ -251,6 +283,7 @@ def report(
         f"- OS: {platform.platform()}",
         f"- Python: {platform.python_implementation()} {platform.python_version()}",
         f"- Ormaos: {__version__}",
+        f"- Commit of ormaos-python: {commit}",
         f"- Temporary directory: {tempfile.gettempdir()}",
         f"- When: {now}",
         "",
@@ -294,8 +327,9 @@ def main() -> int:
     check = subprocess.run([PYTHON, "-c", "import ormaos"], check=False)
     if check.returncode != 0:
         raise SystemExit(f"{PYTHON} cannot import ormaos: run with `uv run python`")
+    commit = code_version()
     results = [(w, measure(w, args.runs, args.warmup)) for w in WORKLOADS]
-    text = report(results, args.runs, args.warmup)
+    text = report(results, args.runs, args.warmup, commit)
     Path(args.out).write_text(text, encoding="utf-8")
     print(text)
     print(f"written to {args.out}", file=sys.stderr)

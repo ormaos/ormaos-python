@@ -35,6 +35,16 @@ def test_the_bench_writes_one_table_per_workload(tmp_path: Path) -> None:
     assert "Trial run with N=1" in text
     for fact in ("- N: 1 runs", "- Machine: ", "- OS: ", "- Python: ", "- Ormaos: "):
         assert fact in text
+    # The file names the commit that was measured.
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=BENCH.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    named = "not read" if head.returncode else head.stdout.strip()
+    assert f"- Commit of ormaos-python: {named}" in text
     assert "## CPU-bound workload" in text and "## I/O workload" in text
     rows = [line for line in text.splitlines() if line.startswith("| ")]
     names = [row.split("|")[1].strip() for row in rows]
