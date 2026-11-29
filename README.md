@@ -33,7 +33,7 @@ Two lines from `reset.sh`, then the job's own output, unchanged, then at most 5 
 
 ## Measured
 
-In knows2, with an Ormaos recording (`ormaos`) the agent answered 202 of 213 questions right, over its 27 runs; with only the folder (`none`), 147 of 213. The runs, the method and every other number: [ormaos.com/benchmarks](https://ormaos.com/benchmarks/).
+A Claude coding agent answered questions about what happened inside 9 Python executions, in 108 isolated runs: with an Ormaos recording, 202 of 213 right; with a raw trace, 186; with only the code, 147. The runs, the method and every other number: [ormaos.com/benchmarks](https://ormaos.com/benchmarks/).
 
 ## How it works
 
