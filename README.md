@@ -189,7 +189,7 @@ A recording holds strings that the recorded program chose: the names of its file
 
 A test records a program whose folder, file, function, exception types, files, programs and comments are instructions to an agent, and reads every answer: the planted text is there, and only ever marked as data.
 
-**The exit codes.** A reading verb (`show`, `tree`, `exceptions`, `path`, `io`, `logs`, `diff`, `list`, `status`, `guide`) exits with `0` when it answers and `1` when the question has no answer (no such recording or address, no lines recorded for that call, a recording that cannot be read); the reason is on stderr, or in the JSON document with `--json`. `2` means the command line was not understood. `141` means that whoever read its output stopped reading (`ormaos tree r1 | head -3`): it ends there and says nothing. See "Exit codes" for `ormaos run`.
+**The exit codes.** A reading verb (`show`, `tree`, `exceptions`, `path`, `io`, `logs`, `diff`, `list`, `status`, `guide`) exits with `0` when it answers and `1` when the question has no answer (no such recording or address, no lines recorded for that call, a recording that cannot be read); the reason is on stderr, or in the JSON document with `--json`. `2` means the command line was not understood. `141` means that whoever read its output closed the pipe before the output ended: it ends there and says nothing. With a reader that waits for input, like `head`, that happens only for an output larger than the pipe buffer; a short output piped into `head -3` exits `0`. See "Exit codes" for `ormaos run`.
 
 **The status of an exception:** `swallowed` (it entered an `except` and was not raised again; "handled at" is the line of that `except`), `uncaught` (it ended the program), `replaced` (another one was raised from its handler), `exit` (a `SystemExit` that ended the program; one that your program catches is `swallowed` like any other), `ended at await` (see below), or `no handler seen`.
 
@@ -468,7 +468,7 @@ The guide is written for a coding agent and is read in one call. It starts with 
 | a reading verb, `guide` | `0` | it answered |
 | | `1` | the question has no answer: no such recording or address, nothing recorded there, a recording that cannot be read, a file that cannot be written (`guide --write`) |
 | | `2` | the command line was not understood |
-| | `141` | its stdout was closed before it had written everything (`ormaos tree r1 \| head -3`): it ends quietly, with the code a shell reports for a closed pipe (128 plus `SIGPIPE`) |
+| | `141` | the reader closed the pipe before the output ended: it ends quietly, with the code a shell reports for a closed pipe (128 plus `SIGPIPE`). With a reader that waits for input, like `head`, that happens only for an output larger than the pipe buffer; a short output piped into `head -3` exits `0` |
 
 ## A process that ends early
 
@@ -504,7 +504,7 @@ What Ormaos does to your program:
 - **It sets the sqlite3 trace callback.** sqlite3 has no event for statements, so Ormaos sets the trace callback of each connection as soon as the connection is made: this is the one place where it sets something on an object of your program. If your program sets or clears the trace callback itself, your choice stays and works as always; the statements of that connection are not recorded after that, and `not_collected` names the connection and the line (when the call is made by Python code). If your program had already set a callback when Ormaos comes to set its own, yours is kept and called after Ormaos's, with the same statement; in that one case your callback has one more frame above it on the stack.
 - **`with ormaos.record():` changes the environment during the block.** It sets `ORMAOS_DIR`, `ORMAOS_PATH` and `ORMAOS_IO` (and `ORMAOS_CAPABILITIES` when `only=` is given, `ORMAOS_VALUES` when `values=True`) in `os.environ` (that is how child processes find the recording), and when the block ends it puts each back to the value your program had, or removes it if it had none. Every recording of a block says so in `not_collected`.
 - **Your program can see Ormaos.** `.ormaos/` is created in the current directory. Under `ormaos run`, `ORMAOS_DIR` is in the environment, and a few modules (`ormaos` and some of the standard library) are already imported when your program starts.
-- **`ormaos run` runs `git` before your command.** Three read-only git commands in the working directory (`rev-parse`, `status`, `diff`), with `GIT_OPTIONAL_LOCKS=0` so that nothing is written to the repository, each given 5 seconds.
+- **`ormaos run` runs `git` before your command.** Up to four read-only git commands in the working directory (`rev-parse` twice, `status`, and `diff` only when there are uncommitted changes; three in a clean repository), with `GIT_OPTIONAL_LOCKS=0` so that nothing is written to the repository, each given 5 seconds.
 - **`ormaos run` waits a moment at the end.** After the command has ended, it waits up to one second for Python processes of the recording that are still alive, before it prints the summary.
 - **A signal by exit code.** When the command is ended by a signal, `ormaos run` exits with 128 plus the signal number, as a shell reports it.
 
