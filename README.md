@@ -17,6 +17,8 @@ python3 -m venv .venv && .venv/bin/pip install git+https://github.com/ormaos/orm
 ./reset.sh && .venv/bin/ormaos run -- .venv/bin/python job.py
 ```
 
+If your `python3` is older than 3.12, use [uv](https://docs.astral.sh/uv/) for the second command; it downloads that Python: `uv venv -p 3.13 .venv && uv pip install --python .venv/bin/python git+https://github.com/ormaos/ormaos-python`
+
 The first two commands print what `git` and `pip` print. The third prints this on Python 3.14 (`…` stands for the duration of the run):
 
 ```
