@@ -33,7 +33,7 @@ Two lines from `reset.sh`, then the job's own output, unchanged, then at most 5 
 
 ## Measured
 
-A Claude coding agent answered questions about what happened inside 9 Python executions, in 108 isolated runs: with an Ormaos recording, 202 of 213 right; with a raw trace, 186; with only the folder the execution left, 147. claude-sonnet-5-5 with an Ormaos recording (`ormaos`), claude-opus-5-5 with static context (`none`) — right answers: 202 of 213, against 147 of 213; mean score: 0.95 (0.90 to 0.99), against 0.68 (0.54 to 0.82), the two 95% intervals do not overlap; cost of the 27 runs: $1.76, against $2.59 for 27 ([ormaos.com/benchmarks](https://ormaos.com/benchmarks/)). The runs, the method and every other number: [ormaos.com/benchmarks](https://ormaos.com/benchmarks/).
+A Claude coding agent answered questions about what happened inside 9 Python executions, in 108 isolated runs: with an Ormaos recording, 202 of 213 right; with a raw trace, 186; with only the folder the execution left, 147. With a cheaper model, claude-sonnet-5-5, and an Ormaos recording, the agent answered 202 of 213 right, for $1.76 over 27 runs; claude-opus-5-5 with only the folder answered 147 of 213, for $2.59. The 95% intervals of their mean scores (0.90 to 0.99 and 0.54 to 0.82) do not overlap. The runs, the method and every other number: [ormaos.com/benchmarks](https://ormaos.com/benchmarks/).
 
 ## How it works
 
