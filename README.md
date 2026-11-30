@@ -544,7 +544,7 @@ What a recording can say imprecisely:
 - With `--values`, masking is by name and form: it can leave a secret (a short password in an argument named `value`) and it can hide a harmless text (a long identifier with digits).
 - In text, a name of your program that is one plain word is printed without quotes, whatever the word says. In `--json` it is in a field that `program_data` names.
 
-Tested on Linux only.
+Tested on Linux and macOS, in CI: Python 3.12, 3.13 and 3.14 on Linux, 3.12 and 3.14 on macOS.
 
 ## Overhead
 
@@ -563,7 +563,7 @@ What was expected was written and pushed before this run, in [bench/EXPECTATIONS
 
 - A package on PyPI. Install from GitHub.
 - A stable file format. Today's is `provisional-0`.
-- Windows and macOS: not tested.
+- Windows: not tested.
 - Reading commands for a folder other than `./.ormaos`.
 - Line-by-line reading for `tree`, `exceptions`, `io`, `path` and `diff`.
 - A way to know which signal ended a process that nothing waited for.

@@ -41,7 +41,7 @@ Public, Apache 2.0. The demo app lives in the sibling repository `ormaos-example
 ## How we work
 
 - `main` is always green. Before every push: `ruff format`, `ruff check`, `mypy --strict`, `pytest`.
-- CI runs on Python 3.12, 3.13 and 3.14, plus `gitleaks`.
+- CI runs on Linux with Python 3.12, 3.13 and 3.14 and on macOS with Python 3.12 and 3.14, plus `gitleaks`.
 - Small commits in English, imperative mood ("Add swallowed exception detection").
 - Never `push --force`, never rewrite `main`, never publish anywhere (PyPI, releases), never delete outside the repository.
 - Keep `README.md` current.
