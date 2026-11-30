@@ -14,12 +14,18 @@ concurrency:
 
 jobs:
   checks:
-    name: Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    name: Python ${{ matrix.python-version }}${{ matrix.os == 'macos-latest' && ' on macOS' || '' }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.12", "3.13", "3.14"]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.14"
     defaults:
       run:
         working-directory: ormaos-python
@@ -63,6 +69,24 @@ jobs:
         env:
           ORMAOS_DEMO_REQUIRED: "1"
           ORMAOS_DEMO_PYTHON: ${{ github.workspace }}/ormaos-examples/order-sync/.venv/bin/python
+      # The README's "Try it in a minute", as written: its three commands are
+      # read from the README and run in an empty folder, with the Python of
+      # this job as `python3`. The second command installs from GitHub.
+      - name: Try it in a minute, as the README writes it
+        run: |
+          readme="$PWD/README.md"
+          python3_dir="$(uv run python -c 'import sys; print(sys.base_prefix)')/bin"
+          export PATH="$python3_dir:$PATH"
+          python3 --version
+          awk '/^## Try it in a minute/ {on = 1} on && /^```bash$/ {take = 1; next} take && /^```$/ {exit} take' "$readme" > "$RUNNER_TEMP/try.sh"
+          cat "$RUNNER_TEMP/try.sh"
+          test "$(wc -l < "$RUNNER_TEMP/try.sh")" -eq 3
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          bash -e "$RUNNER_TEMP/try.sh" > "$RUNNER_TEMP/try.out" 2> "$RUNNER_TEMP/try.err" || { cat "$RUNNER_TEMP/try.out" "$RUNNER_TEMP/try.err"; exit 1; }
+          cat "$RUNNER_TEMP/try.out" "$RUNNER_TEMP/try.err"
+          grep -qx "sync finished: OK" "$RUNNER_TEMP/try.out"
+          grep -q "^ormaos: r1 exit 0 in .*: 1 Python process, .* calls, 7 exceptions (6 swallowed), 182 io$" "$RUNNER_TEMP/try.err"
+          grep -q "^ormaos: saved in .ormaos/r1, next: " "$RUNNER_TEMP/try.err"
 
   # One small example per library, each recorded and checked against
   # docs/compatibility.md. The libraries are in the `compat` dependency group.
