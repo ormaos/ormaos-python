@@ -6,7 +6,7 @@ Write to **hello@ormaos.com**. Please do not open a public issue for a vulnerabi
 
 Say what you found, the version or commit of `ormaos`, the Python version, and the steps to see it. A small program that shows it helps most. If the report holds data of yours (a recording, a secret that leaked into one), replace the data before you send it.
 
-We read every report. Ormaos is a small project built for a hackathon: there is no team on call and no bug bounty, so we do not promise a time for an answer or for a fix.
+We read every report. Ormaos is a small project: there is no team on call and no bug bounty, so we do not promise a time for an answer or for a fix.
 
 ## What is in scope
 

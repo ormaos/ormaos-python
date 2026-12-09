@@ -2,7 +2,7 @@
 
 ## What this repository is
 
-Ormaos records what happened inside a Python execution and hands it to the developer and to their coding agent. This repository holds the recorder and the CLI, in one package named `ormaos`. It was built for the Hack Brasil 2026 hackathon.
+Ormaos records what happened inside a Python execution and hands it to the developer and to their coding agent. This repository holds the recorder and the CLI, in one package named `ormaos`.
 
 Public, Apache 2.0. The demo app lives in the sibling repository `ormaos-examples`.
 
@@ -20,13 +20,12 @@ Public, Apache 2.0. The demo app lives in the sibling repository `ormaos-example
 - **No AI, no network, no telemetry inside Ormaos.** Nothing leaves the user's machine.
 - **Standard library only** inside the `ormaos` package. Optional libraries (`requests`, `httpx`) are hooked only if installed, imported lazily, never at module top level.
 - **No secrets** in any file. `gitleaks` runs in CI.
-- **No code from before Nov 4, 2026, 21:00** (hackathon rule 6.1). Write everything new.
 
 ## Technical choices (already decided — do not reopen)
 
 - Python 3.12+ (`requires-python = ">=3.12"`), recording with `sys.monitoring` (PEP 669).
 - The recorder is enabled in child processes through a `.pth` file or `sitecustomize`, driven by environment variables (`ORMAOS_DIR`, `ORMAOS_PATH`, `ORMAOS_ONLY`).
-- The format is **provisional JSONL** in `.ormaos/`, with `"format": "provisional-0"` in every file header. It will be replaced after the hackathon.
+- The format is **provisional JSONL** in `.ormaos/`, with `"format": "provisional-0"` in every file header. It will be replaced by a stable, documented format.
 - Addresses are short and stable inside one recording (for example `r3:c42` for call 42 of recording 3). Every CLI answer ends with the addresses for the next question.
 - Matching across two recordings (`diff`) is by code origin (file, function, line) and order, never by address.
 - The summary goes to stderr, at most 5 lines. `--json` output goes to stdout or to `--json-out`, never mixed with the program's output.
